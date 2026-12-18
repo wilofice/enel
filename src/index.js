@@ -33,7 +33,9 @@ async function start() {
   });
   await db.waitForDb();
   await setupDb();
-  await clearWhatsAppSession();
+  if (process.env.ENEL_RESET_WHATSAPP_SESSION === 'true') {
+    await clearWhatsAppSession();
+  }
   const client = await initWhatsApp();
   if (!config.skipFetchHistory) {
     await maybeFetchHistory(client);
