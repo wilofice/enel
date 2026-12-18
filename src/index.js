@@ -6,8 +6,6 @@ const setupDb = require('./setupDb');
 const initWhatsApp = require('./waClient');
 const { maybeFetchHistory } = require('./fetchHistory');
 const startDashboard = require('./dashboard');
-const audioJob = require('./audioJob');
-const vectorJob = require('./vectorJob');
 const { acquireLock } = require('./lock');
 const { refreshContacts, shouldRefresh } = require('./updateContacts');
 
@@ -33,18 +31,19 @@ async function start() {
   });
   await db.waitForDb();
   await setupDb();
-  await clearWhatsAppSession();
+  if (process.env.ENEL_RESET_WHATSAPP_SESSION === 'true') {
+    await clearWhatsAppSession();
+  }
   const client = await initWhatsApp();
   if (!config.skipFetchHistory) {
     await maybeFetchHistory(client);
   }
   if (!config.skipVectorJob) {
-    await vectorJob.run();
+    await require('./vectorJob').run();
   }
   if (await shouldRefresh()) {
     await refreshContacts(client);
   }
-  //audioJob.startProcessing();
   startDashboard(client);
   console.log('WhatsApp AI Auto-Responder initialized');
 }
