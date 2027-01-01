@@ -24,7 +24,7 @@ async function storeMessage(msg) {
   const body = msg.body;
   const contactNumber = normalizeContactNumber(chatId);
   const lastSentAt = msg.fromMe ? timestamp : null;
-  const senderId = msg.author || (msg.fromMe ? msg.to : msg.from);
+  const senderId = msg.fromMe ? msg.from : (msg.author || msg.from);
   const messageType = msg.type || (msg.hasMedia ? 'media' : 'chat');
 
   try {
@@ -127,6 +127,14 @@ async function transcribeAndStore(msg, filePath) {
   }
 }
 
+async function saveMediaWithRetry(msg, attempt = 0) {
+  const saved = await storeMedia(msg);
+  if (!saved && attempt < 2) {
+    setTimeout(() => { saveMediaWithRetry(msg, attempt + 1).catch(() => {}); }, 5000 * (attempt + 1));
+  }
+  return saved;
+}
+
 async function logMessageDetails(msg, opts = {}) {
   const {
     transcribe = config.transcribeAudio === true && !config.collectionMode,
@@ -139,7 +147,11 @@ async function logMessageDetails(msg, opts = {}) {
     await storeMessage(msg);
   }
   if (shouldStoreMedia && shouldStoreMessage) {
-    filePath = await storeMedia(msg);
+    if (config.collectionMode) {
+      if (msg.hasMedia) saveMediaWithRetry(msg).catch(() => {});
+    } else {
+      filePath = await storeMedia(msg);
+    }
   } else if (shouldStoreMedia && !shouldStoreMessage) {
     console.warn('Cannot store media when storeMessage=false; skipping media download');
   }
