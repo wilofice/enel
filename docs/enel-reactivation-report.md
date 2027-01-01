@@ -4,7 +4,7 @@
 
 Branche `fix/enel-reactivation`, PR #36. Le dépôt local initial était vide ; la branche distante a été clonée sans divergence. Node 26.15.0, npm 11.21.3 et Git 2.56.1 sont présents. Aucun fichier `.env`, aucune session `.wwebjs_auth`, aucune donnée `data`, aucun service PostgreSQL ni tâche ENEL n'ont été trouvés sur cette machine. `node src/setupDb.js` échoue faute de connexion PostgreSQL. Aucune migration n'a donc été appliquée et aucun service ENEL n'a été activé.
 
-`npm audit --omit=dev` signale 28 vulnérabilités dans les dépendances de production, dont une critique. Leur exploitabilité dans ENEL n'a pas été établie. Aucune mise à jour massive ou incompatible n'a été appliquée pendant cette réactivation ; le service doit rester local ou sur un réseau privé authentifié, et les dépendances doivent être revues avant toute exposition plus large.
+Après mise à jour des dépendances, `npm audit` signale 12 vulnérabilités : 10 élevées et 2 modérées, aucune critique. Les éléments restants concernent notamment Puppeteer et ses dépendances, ainsi que l'extracteur d'archives `extract-zip`, pour lequel aucune version corrigée n'est publiée dans l'arbre actuel. Leur exploitabilité dans ENEL n'a pas été établie. Le fonctionnement réel de WhatsApp après mise à jour reste à valider avec la session existante. Garder le service local ou sur un réseau privé authentifié et poursuivre la mise à jour des dépendances avant toute exposition plus large.
 
 ## Comportement livré dans la branche
 
