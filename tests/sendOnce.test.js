@@ -1,0 +1,19 @@
+const { validateRecipient, sendOnce } = require('../src/sendOnce');
+
+test('requires a valid international number', () => {
+  expect(validateRecipient('+33612345678')).toBe('33612345678');
+  expect(() => validateRecipient('123')).toThrow();
+});
+
+test('sends exactly the supplied message to the resolved account', async () => {
+  const client = { getNumberId: jest.fn().mockResolvedValue({ _serialized: 'id@c.us' }), sendMessage: jest.fn().mockResolvedValue({ id: { _serialized: 'sent' } }) };
+  await sendOnce(client, '+33612345678', 'Bonne année !');
+  expect(client.sendMessage).toHaveBeenCalledTimes(1);
+  expect(client.sendMessage).toHaveBeenCalledWith('id@c.us', 'Bonne année !');
+});
+
+test('does not send if the number is not on WhatsApp', async () => {
+  const client = { getNumberId: jest.fn().mockResolvedValue(null), sendMessage: jest.fn() };
+  await expect(sendOnce(client, '+33612345678', 'Bonne année !')).rejects.toThrow();
+  expect(client.sendMessage).not.toHaveBeenCalled();
+});
