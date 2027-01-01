@@ -589,12 +589,101 @@ function listBatchRecipients(dbPool, campaignId, { cohort = 'named_first', batch
     `SELECT r.id, r.queueOrder, r.batchNumber, r.positionInBatch, r.sourceOrder,
             r.cohort, r.contactId, r.sourceChatId, r.displayNameSnapshot,
             r.resolvedPhoneE164, r.lastOutgoing2026At, r.reviewStatus, r.reviewReason,
-            r.reviewedAt, r.sendState, r.activeAttemptId, r.sentMessageId
+            r.reviewedAt, r.customMessage, r.sendState, r.activeAttemptId, r.sentMessageId
        FROM CampaignRecipients r
       WHERE r.campaignId = $1 AND r.cohort = $2 AND r.batchNumber = $3
       ORDER BY r.queueOrder ASC`,
     [campaignId, cohort, batchNumber]
   ).rows;
+}
+
+function searchCampaignRecipients(dbPool, campaignId, { cohort = 'named_first', query = '', reviewStatus = null } = {}) {
+  const terms = ['r.campaignId = $1', 'r.cohort = $2'];
+  const values = [campaignId, cohort];
+
+  if (reviewStatus && REVIEW_STATUSES.has(reviewStatus)) {
+    values.push(reviewStatus);
+    terms.push(`r.reviewStatus = $${values.length}`);
+  }
+  const trimmed = String(query || '').trim();
+  if (trimmed) {
+    values.push(`%${trimmed.slice(0, 120)}%`);
+    const idx = values.length;
+    terms.push(`(LOWER(COALESCE(r.displayNameSnapshot, '')) LIKE LOWER($${idx}) OR LOWER(COALESCE(r.resolvedPhoneE164, '')) LIKE LOWER($${idx}) OR LOWER(COALESCE(r.reviewReason, '')) LIKE LOWER($${idx}))`);
+  }
+
+  return dbPool.querySync(
+    `SELECT r.id, r.queueOrder, r.batchNumber, r.positionInBatch, r.sourceOrder,
+            r.cohort, r.contactId, r.sourceChatId, r.displayNameSnapshot,
+            r.resolvedPhoneE164, r.lastOutgoing2026At, r.reviewStatus, r.reviewReason,
+            r.reviewedAt, r.customMessage, r.sendState, r.activeAttemptId, r.sentMessageId
+       FROM CampaignRecipients r
+      WHERE ${terms.join(' AND ')}
+      ORDER BY r.queueOrder ASC`,
+    values
+  ).rows;
+}
+
+function getCampaignDefaultMessage(dbPool, campaignId = 'new-year-2027') {
+  const res = dbPool.querySync('SELECT defaultMessage FROM Campaigns WHERE id = $1', [campaignId]);
+  return res.rowCount > 0 ? res.rows[0].defaultmessage : null;
+}
+
+function updateCampaignDefaultMessage(dbPool, campaignId, defaultMessage, { actor = 'operator' } = {}) {
+  const trimmed = String(defaultMessage || '').trim();
+  if (!trimmed || trimmed.length > 4000) {
+    throw new Error('Default message must be between 1 and 4000 characters');
+  }
+  const now = new Date().toISOString();
+  return dbPool.transactionSync(() => {
+    const res = dbPool.querySync(
+      'UPDATE Campaigns SET defaultMessage = $2, updatedAt = $3 WHERE id = $1',
+      [campaignId, trimmed, now]
+    );
+    if (res.rowCount === 0) throw new Error(`Campaign ${campaignId} not found`);
+    recordAuditEvent(dbPool, {
+      category: 'campaign',
+      event: 'default_message_updated',
+      entityType: 'campaign',
+      entityId: campaignId,
+      actor,
+      metadata: { messageSha256Prefix: sha256Text(trimmed).slice(0, 16), charLength: trimmed.length }
+    });
+    return { campaignId, defaultMessage: trimmed, messageSha256: sha256Text(trimmed) };
+  });
+}
+
+function updateRecipientCustomMessage(dbPool, { campaignId, recipientId, customMessage = null, actor = 'operator' }) {
+  const cleaned = customMessage === null || customMessage === undefined || !String(customMessage).trim()
+    ? null
+    : String(customMessage).trim();
+  if (cleaned && cleaned.length > 4000) {
+    throw new Error('Custom message must be at most 4000 characters');
+  }
+  const now = new Date().toISOString();
+  return dbPool.transactionSync(() => {
+    const rec = dbPool.querySync(
+      'SELECT id, sendState FROM CampaignRecipients WHERE id = $1 AND campaignId = $2',
+      [recipientId, campaignId]
+    ).rows[0];
+    if (!rec) throw new Error(`Campaign recipient ${recipientId} not found`);
+    if (['prepared', 'in_progress', 'server_acknowledged', 'delivered', 'uncertain'].includes(rec.sendstate)) {
+      throw new Error(`Cannot edit custom message while sendState is ${rec.sendstate}`);
+    }
+    dbPool.querySync(
+      'UPDATE CampaignRecipients SET customMessage = $2, updatedAt = $3 WHERE id = $1',
+      [recipientId, cleaned, now]
+    );
+    recordAuditEvent(dbPool, {
+      category: 'review',
+      event: cleaned ? 'recipient_custom_message_saved' : 'recipient_custom_message_cleared',
+      entityType: 'campaign_recipient',
+      entityId: String(recipientId),
+      actor,
+      metadata: { campaignId, hasCustomMessage: Boolean(cleaned) }
+    });
+    return { recipientId, customMessage: cleaned };
+  });
 }
 
 function recordRecipientDecision(dbPool, {
@@ -646,6 +735,14 @@ function recordRecipientDecision(dbPool, {
       dbPool.querySync(
         `UPDATE CampaignBatches
             SET status = CASE WHEN status = 'pending_review' THEN 'reviewed' ELSE status END,
+                updatedAt = $2
+          WHERE id = $1`,
+        [rec.batchid, now]
+      );
+    } else {
+      dbPool.querySync(
+        `UPDATE CampaignBatches
+            SET status = CASE WHEN status = 'reviewed' THEN 'pending_review' ELSE status END,
                 updatedAt = $2
           WHERE id = $1`,
         [rec.batchid, now]
@@ -1303,6 +1400,10 @@ module.exports = {
   importNewYearCampaignFiles,
   getCampaignSummary,
   listBatchRecipients,
+  searchCampaignRecipients,
+  getCampaignDefaultMessage,
+  updateCampaignDefaultMessage,
+  updateRecipientCustomMessage,
   recordRecipientDecision,
   getResumeCursor,
   setCampaignSendAuthorization,

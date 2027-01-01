@@ -58,8 +58,17 @@ npm run storage:import
 npm run storage:status
 npm run storage:recover
 npm run storage:backup
+npm run review:ui
 npm test -- --runInBand
 node scripts/check-mcp.mjs
 ```
 
 Aucun envoi WhatsApp ni collecte n'est lancé par ces commandes. Ne pas lancer `npm start` avant validation explicite de l'opérateur.
+
+## 6. Interface web autonome de revue des contacts (`src/reviewUi.js`)
+
+- Totalement indépendante de WhatsApp (n'importe pas `whatsapp-web.js`, ne lit pas `.wwebjs_auth/`, ne prend pas `app.lock`, aucune route d'envoi).
+- Écoute uniquement en local sur `http://127.0.0.1:3010` (port configurable via `ENEL_REVIEW_PORT`) ; lanceur bureau également disponible via `scripts/Revue-Contacts-ENEL.cmd`.
+- Présente les **77 contacts nommés** lot par lot (Lots 1 à 8 de 10 contacts) avec passage guidé au lot suivant dès que le lot courant est terminé, raccourcis clavier (`↑`/`↓`, `A`, `E`, `D`, `R`, `N`), motifs d'exclusion rapides, personnalisation optionnelle du message par contact, onglet séparé pour les **24 contacts sans nom préservés**, et bouton de sauvegarde vérifiée en 1 clic.
+- Chaque clic ou touche écrit immédiatement en transaction dans `data/enel.sqlite` et dans `AuditEvents` (sans secrets).
+
