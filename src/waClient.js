@@ -12,8 +12,8 @@ const messageQueue = [];
 let processingQueue = false;
 let generateDraftMessages = !config.collectionMode && config.generateReplies;
 let pluginManager = null;
-function enqueueMessage(client, msg) {
-  messageQueue.push({ client, msg });
+function enqueueMessage(client, msg, attempts = 0) {
+  messageQueue.push({ client, msg, attempts });
   if (pluginManager) pluginManager.emit('incoming', msg);
   processQueue();
 }
@@ -31,11 +31,14 @@ async function processQueue() {
   if (processingQueue) return;
   processingQueue = true;
   while (messageQueue.length > 0) {
-    const { client, msg } = messageQueue.shift();
+    const { client, msg, attempts } = messageQueue.shift();
     try {
       await handleIncoming(client, msg);
     } catch (err) {
-      console.error('Failed to process incoming message', err.message);
+      console.error('Failed to persist WhatsApp message');
+      if (attempts < 2) {
+        setTimeout(() => enqueueMessage(client, msg, attempts + 1), 5000 * (attempts + 1));
+      }
     }
   }
   processingQueue = false;
@@ -75,6 +78,26 @@ async function handleIncoming(client, msg) {
   if (finalText) {
     const sent = await sendMessage(client, msg.from, finalText, msg.id._serialized || msg.id);
     if (pluginManager) pluginManager.emit('afterSend', sent);
+  }
+}
+
+async function reconcileRecent(client) {
+  try {
+    const chats = await client.getChats();
+    for (const chat of chats) {
+      const id = chat.id?._serialized || chat.id || '';
+      if (id === 'status@broadcast' || id.endsWith('@newsletter')) continue;
+      try {
+        const messages = await chat.fetchMessages({ limit: 20 });
+        for (const msg of messages) {
+          if (isRealContactMessage(msg)) enqueueMessage(client, msg);
+        }
+      } catch (_) {
+        console.warn('Recent chat reconciliation failed');
+      }
+    }
+  } catch (_) {
+    console.warn('Recent message reconciliation unavailable');
   }
 }
 
@@ -136,6 +159,7 @@ function initWhatsApp() {
           pluginManager.loadPlugins();
         }
         if (!readyOnce) { readyOnce = true; resolve(client); }
+        reconcileRecent(client).catch(() => {});
       });
       client.on('disconnected', () => {
         if (activeClient !== client) return;

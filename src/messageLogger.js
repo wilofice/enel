@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const mime = require('mime');
 const { pool } = require('./db');
 const config = require('./config');
@@ -23,6 +24,8 @@ async function storeMessage(msg) {
   const body = msg.body;
   const contactNumber = normalizeContactNumber(chatId);
   const lastSentAt = msg.fromMe ? timestamp : null;
+  const senderId = msg.author || (msg.fromMe ? msg.to : msg.from);
+  const messageType = msg.type || (msg.hasMedia ? 'media' : 'chat');
 
   try {
     const rawName =
@@ -47,14 +50,23 @@ async function storeMessage(msg) {
       [chatId, name, contactNumber, lastSentAt, timestamp]
     );
     await pool.query(
-      `INSERT INTO Messages(id, chatId, fromMe, timestamp, body)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO Messages(id, chatId, fromMe, timestamp, body, senderId, messageType)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
        ON CONFLICT (id) DO NOTHING`,
-      [id, chatId, msg.fromMe, timestamp, body]
+      [id, chatId, msg.fromMe, timestamp, body, senderId, messageType]
     );
   } catch (err) {
-    console.error('Failed to store message', err.message);
+    console.error('Failed to store message');
+    throw err;
   }
+}
+
+function mediaPath(root, chatId, messageId, timestamp, mimeType) {
+  const hash = value => crypto.createHash('sha256').update(String(value)).digest('hex').slice(0, 24);
+  const safeTime = Number.isFinite(Number(timestamp)) ? Number(timestamp) : 0;
+  const date = new Date(safeTime * 1000).toISOString().slice(0, 10);
+  const ext = mimeType === 'audio/ogg' ? 'ogg' : (mime.getExtension(mimeType || '') || 'bin');
+  return path.join(path.resolve(root), hash(chatId), date, `${hash(messageId)}.${ext}`);
 }
 
 async function storeMedia(msg) {
@@ -62,34 +74,35 @@ async function storeMedia(msg) {
   const id = msg.id._serialized || msg.id;
 
   try {
-    const media = await msg.downloadMedia();
-    if (!media) {
-      console.warn('No media content for message', id);
-      return null;
+    const existing = await pool.query('SELECT status, filePath FROM Attachments WHERE messageId=$1', [id]);
+    if (existing.rows[0]?.status === 'saved' && existing.rows[0]?.filepath && fs.existsSync(existing.rows[0].filepath)) {
+      return existing.rows[0].filepath;
     }
+    if (existing.rowCount) {
+      await pool.query("UPDATE Attachments SET status='pending' WHERE messageId=$1", [id]);
+    } else {
+      await pool.query("INSERT INTO Attachments(messageId, status) VALUES ($1, 'pending')", [id]);
+    }
+    const media = await msg.downloadMedia();
+    if (!media || !media.data) throw new Error('Empty media download');
 
     const contact = msg.fromMe ? msg.to : msg.from;
-    const date = new Date(msg.timestamp * 1000).toISOString().slice(0, 10);
-    const dir = path.join(config.baseFolder, contact, date);
-    await fs.promises.mkdir(dir, { recursive: true });
-
     const mimeType = media.mimetype || '';
-    const extFromMime = mimeType ? mime.getExtension(mimeType) : '';
-    const extFromName = media.filename ? path.extname(media.filename).slice(1) : '';
-    const ext = extFromMime || extFromName;
-    const filename = `${msg.timestamp}_${id}${ext ? '.' + ext : ''}`;
-    const filePath = path.resolve(dir, filename);
-
-    await fs.promises.writeFile(filePath, media.data, 'base64');
+    const root = path.resolve(__dirname, '..', config.baseFolder);
+    const filePath = mediaPath(root, contact, id, msg.timestamp, mimeType);
+    await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+    const bytes = Buffer.from(media.data, 'base64');
+    await fs.promises.writeFile(filePath, bytes, { flag: 'w' });
 
     await pool.query(
-      'INSERT INTO Attachments(messageId, filePath, mimeType) VALUES ($1, $2, $3)',
-      [id, filePath, mimeType]
+      "UPDATE Attachments SET filePath=$2, mimeType=$3, byteSize=$4, status='saved' WHERE messageId=$1",
+      [id, filePath, mimeType, bytes.length]
     );
-    console.log('Saved media to', filePath);
+    console.log('Saved media');
     return filePath;
   } catch (err) {
-    console.error('Failed to store media', err.message);
+    await pool.query("UPDATE Attachments SET status='failed' WHERE messageId=$1", [id]).catch(() => {});
+    console.error('Failed to store media');
     return null;
   }
 }
@@ -135,4 +148,4 @@ async function logMessageDetails(msg, opts = {}) {
   }
 }
 
-module.exports = { logMessageDetails, storeMessage, storeMedia, transcribeAndStore };
+module.exports = { logMessageDetails, storeMessage, storeMedia, transcribeAndStore, mediaPath };

@@ -134,6 +134,13 @@ async function setup() {
   queries.push(
     'ALTER TABLE Outbox ADD COLUMN IF NOT EXISTS sentMessageId TEXT'
   );
+  queries.push('ALTER TABLE Messages ADD COLUMN IF NOT EXISTS senderId TEXT');
+  queries.push('ALTER TABLE Messages ADD COLUMN IF NOT EXISTS messageType TEXT');
+  queries.push('ALTER TABLE Attachments ADD COLUMN IF NOT EXISTS byteSize BIGINT');
+  queries.push("ALTER TABLE Attachments ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'saved'");
+  queries.push('CREATE INDEX IF NOT EXISTS attachments_messageid_idx ON Attachments(messageId)');
+  queries.push('CREATE INDEX IF NOT EXISTS messages_chat_time_idx ON Messages(chatId, timestamp DESC)');
+  queries.push('CREATE INDEX IF NOT EXISTS messages_time_idx ON Messages(timestamp DESC)');
 
   for (const q of queries) {
     try {
