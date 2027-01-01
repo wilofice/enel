@@ -17,3 +17,11 @@ test('does not send if the number is not on WhatsApp', async () => {
   await expect(sendOnce(client, '+33612345678', 'Bonne année !')).rejects.toThrow();
   expect(client.sendMessage).not.toHaveBeenCalled();
 });
+
+test('repeated ready events cause only one automatic send', async () => {
+  const { createAutoSender } = require('../src/sendOnce');
+  const client = { getNumberId: jest.fn().mockResolvedValue({ _serialized: 'id@c.us' }), sendMessage: jest.fn().mockResolvedValue({}) };
+  const send = createAutoSender(client, '+33612345678', 'Message test');
+  await Promise.all([send(), send()]);
+  expect(client.sendMessage).toHaveBeenCalledTimes(1);
+});
