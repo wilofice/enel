@@ -15,7 +15,7 @@ if errorlevel 1 (
 )
 echo.
 echo ENEL - Test unique dans le terminal, sans interface web.
-echo Attention : chaque lancement confirme peut envoyer un nouveau message.
+echo Apres saisie du numero et connexion, un message de test sera envoye automatiquement.
 echo Si le resultat precedent est incertain, verifiez d'abord WhatsApp.
 echo Ne partagez pas le QR qui pourrait s'afficher ici.
 echo.

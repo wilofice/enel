@@ -76,10 +76,8 @@ async function main() {
   if (promptAuto) {
     const prompt = readline.createInterface({ input: process.stdin, output: process.stdout });
     try {
-      target = (await prompt.question('Numéro destinataire au format international (+...) : ')).trim();
+      target = (await prompt.question('Numéro destinataire (+...) — envoi du test après connexion : ')).trim();
       validateRecipient(target);
-      const answer = await prompt.question('Un message de test sera envoyé après connexion. Tape ENVOYER pour continuer : ');
-      if (answer !== 'ENVOYER') { console.log('Test annulé.'); return; }
     } finally { prompt.close(); }
   }
   if (automatic) validateRecipient(target);
@@ -116,11 +114,9 @@ async function main() {
         return;
       }
       const number = await input.question('Numéro international (+...) : ');
-      const message = await input.question('Message exact : ');
+      const message = await input.question('Message exact — Entrée pour envoyer : ');
       validateRecipient(number);
       if (!message.trim()) throw new Error('Message vide');
-      const confirm = await input.question('Envoyer ce message à ce numéro ? Tape ENVOYER : ');
-      if (confirm !== 'ENVOYER') { logTerminalEvent('cancelled'); console.log('Envoi annulé.'); return; }
       logTerminalEvent('send_attempted');
       const sent = await sendOnce(client, number, message);
       logTerminalEvent('send_returned');
