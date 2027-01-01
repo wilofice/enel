@@ -18,6 +18,8 @@
   ];
 
   const state = {
+    authenticated: false,
+    isLocalhost: false,
     overview: null,
     cohort: 'named_first',
     batchNumber: 1,
@@ -32,6 +34,19 @@
   };
 
   const els = {
+    topbarActions: document.getElementById('topbarActions'),
+    mobilePairBtn: document.getElementById('mobilePairBtn'),
+    qrModal: document.getElementById('qrModal'),
+    closeQrModalBtn: document.getElementById('closeQrModalBtn'),
+    qrImage: document.getElementById('qrImage'),
+    qrLanUrl: document.getElementById('qrLanUrl'),
+    qrCodeRow: document.getElementById('qrCodeRow'),
+    qrAccessCode: document.getElementById('qrAccessCode'),
+    unlockView: document.getElementById('unlockView'),
+    unlockForm: document.getElementById('unlockForm'),
+    unlockCodeInput: document.getElementById('unlockCodeInput'),
+    unlockError: document.getElementById('unlockError'),
+    appView: document.getElementById('appView'),
     defaultMsgPanel: document.getElementById('defaultMsgPanel'),
     toggleDefaultMsgBtn: document.getElementById('toggleDefaultMsgBtn'),
     defaultMsgInput: document.getElementById('defaultMsgInput'),
@@ -80,8 +95,26 @@
       ...options
     });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 401 && url !== '/api/auth/login') {
+      showUnlockView();
+      throw new Error(data.error || 'Authentification requise');
+    }
     if (!res.ok) throw new Error(data.error || `Erreur HTTP ${res.status}`);
     return data;
+  }
+
+  function showUnlockView() {
+    state.authenticated = false;
+    els.appView.classList.add('hidden');
+    els.topbarActions.classList.add('hidden');
+    els.unlockView.classList.remove('hidden');
+  }
+
+  function showAppView() {
+    state.authenticated = true;
+    els.unlockView.classList.add('hidden');
+    els.appView.classList.remove('hidden');
+    els.topbarActions.classList.remove('hidden');
   }
 
   function detectCountry(phone) {
@@ -169,8 +202,10 @@
     const reviewed = totals.total - totals.pending;
     const pct = totals.total ? Math.round((reviewed / totals.total) * 100) : 0;
 
-    els.tabNamed.textContent = `${state.overview.campaign.totals.named_first} contacts nommés`;
-    els.tabUnnamed.textContent = `${state.overview.campaign.totals.unnamed_deferred} sans nom (préservés)`;
+    els.mobilePairBtn.classList.toggle('hidden', !(state.overview.isLocalhost && state.overview.lanEnabled));
+
+    els.tabNamed.textContent = `${state.overview.campaign.totals.named_first} nommés`;
+    els.tabUnnamed.textContent = `${state.overview.campaign.totals.unnamed_deferred} sans nom`;
     els.tabNamed.classList.toggle('active', state.cohort === 'named_first');
     els.tabUnnamed.classList.toggle('active', state.cohort === 'unnamed_deferred');
 
@@ -186,7 +221,7 @@
     els.barDeferred.style.width = `${(totals.deferred / denom) * 100}%`;
 
     const label = state.cohort === 'named_first' ? 'contacts nommés' : 'contacts sans nom';
-    els.progressText.textContent = `${reviewed} sur ${totals.total} ${label} analysés (${pct} %) · Aucun lot autorisé à l'envoi`;
+    els.progressText.textContent = `${reviewed} / ${totals.total} ${label} analysés (${pct} %) · Aucun envoi autorisé`;
 
     els.defaultMsgInput.value = state.overview.campaign.defaultMessage || '';
     els.defaultMsgMeta.textContent = `${(state.overview.campaign.defaultMessage || '').length} caractères`;
@@ -268,7 +303,7 @@
       els.batchFooter.classList.remove('hidden');
       els.prevBatchBtn.disabled = !state.batchData.hasPrevBatch;
       els.nextBatchBtn.disabled = !state.batchData.hasNextBatch;
-      els.footerInfo.textContent = `Lot ${state.batchData.batchNumber} sur ${state.batchData.totalBatches} · Enregistrement immédiat SQLite`;
+      els.footerInfo.textContent = `Lot ${state.batchData.batchNumber} sur ${state.batchData.totalBatches} · SQLite durable`;
     }
 
     els.contactList.replaceChildren();
@@ -364,10 +399,6 @@
       meta.appendChild(recBadge);
     }
 
-    const orderSpan = document.createElement('span');
-    orderSpan.textContent = `Rang ${item.queueOrder}`;
-    meta.appendChild(orderSpan);
-
     identity.append(titleRow, meta);
 
     if (item.reviewReason) {
@@ -410,7 +441,7 @@
     const msgBtn = document.createElement('button');
     msgBtn.type = 'button';
     msgBtn.className = 'btn btn-ghost btn-sm';
-    msgBtn.textContent = item.customMessage ? 'Modifier message' : 'Personnaliser';
+    msgBtn.textContent = item.customMessage ? 'Modifier message' : 'Personnaliser le message';
     msgBtn.addEventListener('click', () => {
       state.focusedId = item.id;
       state.openMessageId = state.openMessageId === item.id ? null : item.id;
@@ -424,7 +455,7 @@
       const resetBtn = document.createElement('button');
       resetBtn.type = 'button';
       resetBtn.className = 'btn btn-ghost btn-sm';
-      resetBtn.textContent = 'Annuler';
+      resetBtn.textContent = 'Remettre en attente';
       resetBtn.addEventListener('click', () => decide(item, 'pending', null, false));
       actions.appendChild(resetBtn);
     }
@@ -449,7 +480,7 @@
 
     const label = document.createElement('span');
     label.className = 'muted';
-    label.textContent = 'Motif d’exclusion (optionnel, enregistré dans SQLite) :';
+    label.textContent = 'Motif d’exclusion (optionnel) :';
 
     const chips = document.createElement('div');
     chips.className = 'reason-chips';
@@ -533,7 +564,7 @@
     const btnReset = document.createElement('button');
     btnReset.type = 'button';
     btnReset.className = 'chip';
-    btnReset.textContent = 'Revenir au texte par défaut';
+    btnReset.textContent = 'Texte par défaut';
     btnReset.addEventListener('click', async () => {
       try {
         await api(`/api/recipients/${item.id}/message`, {
@@ -555,7 +586,7 @@
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
     saveBtn.className = 'btn btn-primary btn-sm';
-    saveBtn.textContent = 'Enregistrer le message personnalisé';
+    saveBtn.textContent = 'Enregistrer le message';
     saveBtn.addEventListener('click', async () => {
       try {
         const res = await api(`/api/recipients/${item.id}/message`, {
@@ -565,7 +596,7 @@
         item.customMessage = res.customMessage;
         state.openMessageId = null;
         renderContacts();
-        showToast('Message personnalisé enregistré dans SQLite.');
+        showToast('Message personnalisé enregistré.');
       } catch (err) {
         showToast(err.message);
       }
@@ -636,7 +667,7 @@
     renderOverview();
   }
 
-  async function loadBatch(batchNumber = null) {
+  async function loadBatch(batchNumber = null, { scrollTop = true } = {}) {
     const params = new URLSearchParams({ cohort: state.cohort });
     if (batchNumber) params.set('batch', String(batchNumber));
     const data = await api(`/api/batch?${params.toString()}`);
@@ -648,7 +679,7 @@
     state.focusedId = null;
     renderOverview();
     renderContacts();
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (scrollTop) window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   async function runSearch() {
@@ -656,7 +687,7 @@
     state.searchQuery = q;
     els.clearSearchBtn.classList.toggle('hidden', !q);
     if (!q) {
-      await loadBatch(state.batchNumber);
+      await loadBatch(state.batchNumber, { scrollTop: false });
       return;
     }
     const params = new URLSearchParams({ cohort: state.cohort, q });
@@ -668,7 +699,58 @@
     renderContacts();
   }
 
-  // Event listeners
+  async function bootAuthenticatedApp() {
+    showAppView();
+    await loadOverview();
+    await loadBatch(null, { scrollTop: false });
+  }
+
+  // Mobile pairing modal (PC only)
+  els.mobilePairBtn.addEventListener('click', async () => {
+    try {
+      const data = await api('/api/mobile-pairing');
+      if (!data.qrDataUrl) {
+        showToast('Réseau Wi-Fi local introuvable.');
+        return;
+      }
+      els.qrImage.src = data.qrDataUrl;
+      els.qrLanUrl.textContent = data.lanUrl;
+      if (data.accessCode) {
+        els.qrAccessCode.textContent = data.accessCode;
+        els.qrCodeRow.classList.remove('hidden');
+      } else {
+        els.qrCodeRow.classList.add('hidden');
+      }
+      els.qrModal.classList.remove('hidden');
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  els.closeQrModalBtn.addEventListener('click', () => els.qrModal.classList.add('hidden'));
+  els.qrModal.addEventListener('click', (e) => {
+    if (e.target === els.qrModal) els.qrModal.classList.add('hidden');
+  });
+
+  // Mobile unlock form
+  els.unlockForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    els.unlockError.classList.add('hidden');
+    try {
+      await api('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ code: els.unlockCodeInput.value })
+      });
+      els.unlockCodeInput.value = '';
+      await bootAuthenticatedApp();
+      showToast('Téléphone autorisé · synchronisation active.');
+    } catch (err) {
+      els.unlockError.textContent = err.message;
+      els.unlockError.classList.remove('hidden');
+    }
+  });
+
+  // App event listeners
   els.toggleDefaultMsgBtn.addEventListener('click', () => {
     els.defaultMsgPanel.classList.toggle('hidden');
   });
@@ -748,8 +830,15 @@
     }
   });
 
+  // Auto-sync when returning to tab on phone or PC
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && state.authenticated && !state.searchQuery) {
+      loadOverview().then(() => loadBatch(state.batchNumber, { scrollTop: false })).catch(() => {});
+    }
+  });
+
   document.addEventListener('keydown', (e) => {
-    if (e.target.closest('input, textarea, select')) return;
+    if (!state.authenticated || e.target.closest('input, textarea, select')) return;
     const list = visibleItems();
     if (list.length === 0) return;
 
@@ -790,10 +879,17 @@
 
   (async function init() {
     try {
-      await loadOverview();
-      await loadBatch(null);
+      const auth = await api('/api/auth/status');
+      state.isLocalhost = Boolean(auth.isLocalhost);
+      if (auth.authenticated) {
+        await bootAuthenticatedApp();
+      } else {
+        showUnlockView();
+      }
     } catch (err) {
-      els.contactList.textContent = `Erreur de chargement : ${err.message}`;
+      showUnlockView();
+      els.unlockError.textContent = err.message;
+      els.unlockError.classList.remove('hidden');
     }
   })();
 })();

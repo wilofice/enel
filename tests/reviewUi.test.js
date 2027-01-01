@@ -166,4 +166,65 @@ describe('ENEL standalone Review UI', () => {
       pool.closeSync();
     }
   });
+
+  test('LAN mode protects private Wi-Fi clients behind QR/code pairing and blocks public IPs', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enel-review-lan-'));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, 'enel.sqlite');
+    const credPath = path.join(dir, 'review-access.json');
+    const pool = createSqlitePool(dbPath);
+    let server = null;
+    let simulatedIp = '192.168.1.42';
+
+    try {
+      await setupDb(pool);
+      importNewYearCampaignFiles(pool, createFixture(dir));
+
+      const app = createReviewApp({
+        dbPool: pool,
+        allowLan: true,
+        lanNoAuth: false,
+        accessCredentialsPath: credPath,
+        getClientIp: () => simulatedIp
+      });
+      server = app.listen(0, '127.0.0.1');
+      await new Promise(resolve => server.once('listening', resolve));
+      const root = `http://127.0.0.1:${server.address().port}`;
+
+      // Unauthenticated LAN phone cannot read contacts or fetch pairing QR
+      expect((await fetch(`${root}/api/overview`)).status).toBe(401);
+      expect((await fetch(`${root}/api/mobile-pairing`)).status).toBe(403);
+
+      // Public IP is always blocked (403)
+      simulatedIp = '8.8.8.8';
+      expect((await fetch(`${root}/api/auth/status`)).status).toBe(403);
+
+      // Localhost PC can retrieve pairing QR and code
+      simulatedIp = '127.0.0.1';
+      const pairing = await (await fetch(`${root}/api/mobile-pairing`)).json();
+      expect(pairing.lanEnabled).toBe(true);
+      expect(pairing.accessCode).toBeTruthy();
+      expect(pairing.qrDataUrl).toMatch(/^data:image\/png;base64,/);
+
+      // LAN phone pairs via /pair?code=... -> receives HttpOnly cookie -> unlocks API
+      simulatedIp = '192.168.1.42';
+      const pairRes = await fetch(`${root}/pair?code=${encodeURIComponent(pairing.accessCode)}`, {
+        redirect: 'manual'
+      });
+      expect(pairRes.status).toBe(302);
+      const setCookie = pairRes.headers.get('set-cookie');
+      expect(setCookie).toContain('enel_review_session=');
+      expect(setCookie).toContain('HttpOnly');
+
+      const cookiePair = setCookie.split(';')[0];
+      const unlocked = await fetch(`${root}/api/overview`, { headers: { Cookie: cookiePair } });
+      expect(unlocked.status).toBe(200);
+      const body = await unlocked.json();
+      expect(body.standalone).toBe(true);
+      expect(body.sendAuthorized).toBe(false);
+    } finally {
+      if (server) server.close();
+      pool.closeSync();
+    }
+  });
 });

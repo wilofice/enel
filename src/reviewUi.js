@@ -1,5 +1,9 @@
 const express = require('express');
 const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const crypto = require('crypto');
+const QRCode = require('qrcode');
 const { pool } = require('./db');
 const setupDb = require('./setupDb');
 const {
@@ -16,6 +20,144 @@ const { backupDatabase } = require('./storageBackup');
 
 const DEFAULT_CAMPAIGN_ID = 'new-year-2027';
 const ALLOWED_COHORTS = new Set(['named_first', 'unnamed_deferred']);
+const SESSION_COOKIE = 'enel_review_session';
+
+function normalizeIp(rawIp) {
+  if (!rawIp) return '';
+  const ip = String(rawIp).trim();
+  return ip.startsWith('::ffff:') ? ip.slice(7) : ip;
+}
+
+function isLoopbackIp(rawIp) {
+  const ip = normalizeIp(rawIp);
+  return ip === '127.0.0.1' || ip === '::1';
+}
+
+function isPrivateIpv4(ip) {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
+  if (!match) return false;
+  const octets = match.slice(1).map(Number);
+  if (octets.some(n => n < 0 || n > 255)) return false;
+  const [a, b] = octets;
+  if (a === 127) return true;
+  if (a === 10) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  // Carrier-grade NAT / Tailscale (100.64.0.0/10)
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
+
+function isAllowedClientIp(rawIp) {
+  const ip = normalizeIp(rawIp);
+  return isLoopbackIp(ip) || isPrivateIpv4(ip);
+}
+
+function isAllowedHostHeader(hostHeader, allowLan) {
+  const host = String(hostHeader || '').split(':')[0].toLowerCase();
+  if (host === '127.0.0.1' || host === 'localhost') return true;
+  if (allowLan && isPrivateIpv4(host)) return true;
+  return false;
+}
+
+function isSameHostOrigin(originHeader, hostHeader, allowLan) {
+  if (!originHeader) return true;
+  try {
+    const parsed = new URL(originHeader);
+    const reqHost = String(hostHeader || '').split(':')[0].toLowerCase();
+    const originHost = parsed.hostname.toLowerCase();
+    if (originHost === reqHost) return true;
+    if (['127.0.0.1', 'localhost'].includes(originHost) && ['127.0.0.1', 'localhost'].includes(reqHost)) {
+      return true;
+    }
+    return allowLan && isPrivateIpv4(originHost) && originHost === reqHost;
+  } catch (_) {
+    return false;
+  }
+}
+
+function detectLanIpv4() {
+  const interfaces = os.networkInterfaces();
+  const candidates = [];
+  for (const [name, entries] of Object.entries(interfaces)) {
+    for (const entry of entries || []) {
+      if (entry.family !== 'IPv4' || entry.internal) continue;
+      if (!isPrivateIpv4(entry.address)) continue;
+      const priority = /wi-?fi|wlan|ethernet/i.test(name) ? 1 : 2;
+      candidates.push({ address: entry.address, name, priority });
+    }
+  }
+  candidates.sort((a, b) => a.priority - b.priority || a.address.localeCompare(b.address));
+  return candidates[0] ? candidates[0].address : null;
+}
+
+function loadOrCreateAccessCredentials(credPath) {
+  const absPath = path.resolve(credPath);
+  try {
+    if (fs.existsSync(absPath)) {
+      const parsed = JSON.parse(fs.readFileSync(absPath, 'utf8'));
+      if (typeof parsed.accessCode === 'string' && parsed.accessCode.length >= 6 &&
+          typeof parsed.sessionSecret === 'string' && parsed.sessionSecret.length >= 32) {
+        return parsed;
+      }
+    }
+  } catch (_) {
+    // regenerate if unreadable
+  }
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.randomBytes(8);
+  let code = '';
+  for (let i = 0; i < 8; i++) {
+    code += alphabet[bytes[i] % alphabet.length];
+    if (i === 3) code += '-';
+  }
+  const creds = {
+    createdAt: new Date().toISOString(),
+    accessCode: code,
+    sessionSecret: crypto.randomBytes(32).toString('hex')
+  };
+  fs.mkdirSync(path.dirname(absPath), { recursive: true });
+  fs.writeFileSync(absPath, JSON.stringify(creds, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+  return creds;
+}
+
+function parseCookies(cookieHeader) {
+  const map = {};
+  if (!cookieHeader) return map;
+  for (const part of String(cookieHeader).split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    map[key] = decodeURIComponent(val);
+  }
+  return map;
+}
+
+function timingSafeEqualStr(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length !== bufB.length || bufA.length === 0) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function normalizeCodeInput(value) {
+  return String(value || '').trim().toUpperCase().replace(/\s+/g, '');
+}
+
+function sessionTokenFor(creds) {
+  return crypto
+    .createHmac('sha256', creds.sessionSecret)
+    .update(`enel-review-session:${creds.accessCode}`)
+    .digest('hex');
+}
+
+function setSessionCookie(res, token) {
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800`
+  );
+}
 
 function formatRecipientRow(row) {
   return {
@@ -36,26 +178,38 @@ function formatRecipientRow(row) {
   };
 }
 
-function isLocalOrigin(value) {
-  if (!value) return true;
-  try {
-    const parsed = new URL(value);
-    return ['127.0.0.1', 'localhost'].includes(parsed.hostname);
-  } catch (_) {
-    return false;
-  }
-}
-
 function createReviewApp({
   dbPool = pool,
   campaignId = DEFAULT_CAMPAIGN_ID,
-  backupDir = path.resolve(process.env.USERPROFILE || '.', 'enel-session-archives', 'db-backups')
+  backupDir = path.resolve(process.env.USERPROFILE || '.', 'enel-session-archives', 'db-backups'),
+  allowLan = false,
+  lanNoAuth = false,
+  accessCredentialsPath = path.resolve(__dirname, '..', 'data', 'review-access.json'),
+  getListenPort = () => Number(process.env.ENEL_REVIEW_PORT) || 3010,
+  getClientIp = (req) => req.socket?.remoteAddress || req.ip || ''
 } = {}) {
   const app = express();
+  const credentials = allowLan ? loadOrCreateAccessCredentials(accessCredentialsPath) : null;
+  const expectedSessionToken = credentials ? sessionTokenFor(credentials) : null;
+
+  function isRequestAuthenticated(req) {
+    const clientIp = getClientIp(req);
+    if (isLoopbackIp(clientIp)) return true;
+    if (!allowLan) return false;
+    if (lanNoAuth) return true;
+    const cookies = parseCookies(req.headers.cookie);
+    return timingSafeEqualStr(cookies[SESSION_COOKIE], expectedSessionToken);
+  }
 
   app.use((req, res, next) => {
-    const host = (req.headers.host || '').split(':')[0];
-    if (!['127.0.0.1', 'localhost'].includes(host)) {
+    const clientIp = getClientIp(req);
+    if (!isAllowedClientIp(clientIp)) {
+      return res.sendStatus(403);
+    }
+    if (!allowLan && !isLoopbackIp(clientIp)) {
+      return res.sendStatus(403);
+    }
+    if (!isAllowedHostHeader(req.headers.host, allowLan)) {
       return res.sendStatus(403);
     }
     res.set('Cache-Control', 'no-store');
@@ -65,7 +219,8 @@ function createReviewApp({
       "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'"
     );
     if (req.method !== 'GET' && req.method !== 'HEAD') {
-      if (!isLocalOrigin(req.get('origin')) || !isLocalOrigin(req.get('referer'))) {
+      if (!isSameHostOrigin(req.get('origin'), req.headers.host, allowLan) ||
+          !isSameHostOrigin(req.get('referer'), req.headers.host, allowLan)) {
         return res.status(403).json({ error: 'Origine non autorisée' });
       }
     }
@@ -73,6 +228,81 @@ function createReviewApp({
   });
 
   app.use(express.json({ limit: '16kb' }));
+
+  app.get('/pair', (req, res) => {
+    if (!allowLan || !credentials) return res.redirect('/');
+    const submitted = normalizeCodeInput(req.query.code);
+    if (!timingSafeEqualStr(submitted, normalizeCodeInput(credentials.accessCode))) {
+      return res.status(401).send('Code d’accès invalide. Ouvre l’interface sur le PC pour scanner le QR.');
+    }
+    setSessionCookie(res, expectedSessionToken);
+    return res.redirect('/');
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    if (!allowLan || lanNoAuth || isLoopbackIp(getClientIp(req))) {
+      return res.json({ ok: true, authenticated: true });
+    }
+    const submitted = normalizeCodeInput(req.body?.code);
+    if (!timingSafeEqualStr(submitted, normalizeCodeInput(credentials.accessCode))) {
+      return res.status(401).json({ error: 'Code d’accès incorrect.' });
+    }
+    setSessionCookie(res, expectedSessionToken);
+    return res.json({ ok: true, authenticated: true });
+  });
+
+  app.get('/api/auth/status', (req, res) => {
+    const isLocal = isLoopbackIp(getClientIp(req));
+    res.json({
+      authenticated: isRequestAuthenticated(req),
+      isLocalhost: isLocal,
+      lanEnabled: allowLan,
+      lanAuthRequired: allowLan && !lanNoAuth
+    });
+  });
+
+  app.get('/api/mobile-pairing', async (req, res) => {
+    // Strictly loopback-only: never expose the LAN pairing code/QR to unauthenticated LAN devices.
+    if (!isLoopbackIp(getClientIp(req))) {
+      return res.status(403).json({ error: 'Réservé à l’écran local du PC.' });
+    }
+    const lanIp = detectLanIpv4();
+    const port = getListenPort();
+    if (!allowLan || !lanIp) {
+      return res.json({
+        lanEnabled: allowLan,
+        lanIp: lanIp || null,
+        lanUrl: lanIp ? `http://${lanIp}:${port}` : null,
+        pairUrl: null,
+        qrDataUrl: null,
+        accessCode: null
+      });
+    }
+    const lanUrl = `http://${lanIp}:${port}`;
+    const pairUrl = lanNoAuth
+      ? lanUrl
+      : `${lanUrl}/pair?code=${encodeURIComponent(credentials.accessCode)}`;
+    const qrDataUrl = await QRCode.toDataURL(pairUrl, { width: 240, margin: 1 });
+    return res.json({
+      lanEnabled: true,
+      lanAuthRequired: !lanNoAuth,
+      lanIp,
+      lanUrl,
+      pairUrl,
+      qrDataUrl,
+      accessCode: lanNoAuth ? null : credentials.accessCode
+    });
+  });
+
+  app.use('/api', (req, res, next) => {
+    if (req.path === '/auth/login' || req.path === '/auth/status' || req.path === '/mobile-pairing') {
+      return next();
+    }
+    if (!isRequestAuthenticated(req)) {
+      return res.status(401).json({ error: 'Accès mobile protégé. Scanne le QR sur le PC ou saisis le code.' });
+    }
+    next();
+  });
 
   app.get('/api/overview', (req, res) => {
     const summary = getCampaignSummary(dbPool, campaignId);
@@ -87,6 +317,8 @@ function createReviewApp({
       standalone: true,
       whatsappProcessActive: false,
       sendAuthorized: summary.sendAuthorized,
+      isLocalhost: isLoopbackIp(getClientIp(req)),
+      lanEnabled: allowLan,
       campaign: {
         ...summary,
         defaultMessage
@@ -155,13 +387,14 @@ function createReviewApp({
     const cleanReason = typeof reason === 'string' && reason.trim()
       ? reason.trim().slice(0, 300)
       : null;
+    const actor = isLoopbackIp(getClientIp(req)) ? 'operator_web_ui' : 'operator_mobile_lan';
     try {
       const result = recordRecipientDecision(dbPool, {
         campaignId,
         recipientId,
         decision,
         reason: cleanReason,
-        actor: 'operator_web_ui',
+        actor,
         customMessage: customMessage === undefined ? undefined : (customMessage ? String(customMessage).trim().slice(0, 4000) : null)
       });
       const updatedSummary = getCampaignSummary(dbPool, campaignId);
@@ -192,12 +425,13 @@ function createReviewApp({
       return res.status(400).json({ error: 'Identifiant contact invalide.' });
     }
     const { customMessage } = req.body || {};
+    const actor = isLoopbackIp(getClientIp(req)) ? 'operator_web_ui' : 'operator_mobile_lan';
     try {
       const result = updateRecipientCustomMessage(dbPool, {
         campaignId,
         recipientId,
         customMessage: customMessage === undefined ? null : customMessage,
-        actor: 'operator_web_ui'
+        actor
       });
       res.json({ ok: true, ...result });
     } catch (err) {
@@ -207,10 +441,9 @@ function createReviewApp({
 
   app.post('/api/campaign/message', (req, res) => {
     const { defaultMessage } = req.body || {};
+    const actor = isLoopbackIp(getClientIp(req)) ? 'operator_web_ui' : 'operator_mobile_lan';
     try {
-      const result = updateCampaignDefaultMessage(dbPool, campaignId, defaultMessage, {
-        actor: 'operator_web_ui'
-      });
+      const result = updateCampaignDefaultMessage(dbPool, campaignId, defaultMessage, { actor });
       res.json({ ok: true, ...result });
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -218,10 +451,11 @@ function createReviewApp({
   });
 
   app.post('/api/backup', async (req, res) => {
+    const actor = isLoopbackIp(getClientIp(req)) ? 'operator_web_ui' : 'operator_mobile_lan';
     try {
       const result = await backupDatabase(dbPool, backupDir, {
         label: 'enel-review',
-        actor: 'operator_web_ui'
+        actor
       });
       res.json({
         ok: true,
@@ -242,17 +476,32 @@ function createReviewApp({
 
 async function startReviewServer({
   port = Number(process.env.ENEL_REVIEW_PORT) || 3010,
-  host = '127.0.0.1',
+  allowLan = process.env.ENEL_REVIEW_LAN !== 'false',
+  lanNoAuth = process.env.ENEL_REVIEW_LAN_NO_AUTH === 'true',
+  host = process.env.ENEL_REVIEW_HOST || (process.env.ENEL_REVIEW_LAN !== 'false' ? '0.0.0.0' : '127.0.0.1'),
   dbPool = pool,
   campaignId = DEFAULT_CAMPAIGN_ID
 } = {}) {
   await setupDb(dbPool);
-  const app = createReviewApp({ dbPool, campaignId });
+  let boundPort = port;
+  const app = createReviewApp({
+    dbPool,
+    campaignId,
+    allowLan,
+    lanNoAuth,
+    getListenPort: () => boundPort
+  });
   return new Promise((resolve, reject) => {
     const server = app.listen(port, host, () => {
-      const actualPort = server.address().port;
-      console.log(`ENEL Review UI (standalone, sans WhatsApp) sur http://${host}:${actualPort}`);
-      resolve({ server, port: actualPort, url: `http://${host}:${actualPort}` });
+      boundPort = server.address().port;
+      const localUrl = `http://127.0.0.1:${boundPort}`;
+      const lanIp = allowLan ? detectLanIpv4() : null;
+      const lanUrl = lanIp ? `http://${lanIp}:${boundPort}` : null;
+      console.log(`ENEL Review UI (standalone, sans WhatsApp) sur ${localUrl}`);
+      if (lanUrl) {
+        console.log(`Accès téléphone Wi-Fi privé : ${lanUrl} (auth=${lanNoAuth ? 'off' : 'code/QR local'})`);
+      }
+      resolve({ server, port: boundPort, url: localUrl, lanUrl });
     });
     server.on('error', reject);
   });
@@ -274,4 +523,11 @@ if (require.main === module) {
     });
 }
 
-module.exports = { createReviewApp, startReviewServer, formatRecipientRow };
+module.exports = {
+  createReviewApp,
+  startReviewServer,
+  formatRecipientRow,
+  isPrivateIpv4,
+  isLoopbackIp,
+  detectLanIpv4
+};
