@@ -10,6 +10,7 @@ const { acquireLock } = require('./lock');
 const { refreshContacts, shouldRefresh } = require('./updateContacts');
 
 const AUTH_DIR = path.resolve(__dirname, '..', '.wwebjs_auth');
+let dashboardServer = null;
 
 async function clearWhatsAppSession() {
   try {
@@ -23,13 +24,11 @@ async function clearWhatsAppSession() {
 async function start() {
   acquireLock();
   console.log('Configuration loaded:', {
-    asrEngine: config.asrEngine,
-    llmEngine: config.llmEngine,
-    historyLimit: config.historyLimit,
+    collectionMode: config.collectionMode,
     baseFolder: config.baseFolder,
     databaseUrl: config.databaseUrl ? 'present' : 'missing'
   });
-  if (config.collectionMode) startDashboard(null);
+  if (config.collectionMode) dashboardServer = startDashboard(null);
   await db.waitForDb();
   await setupDb();
   if (process.env.ENEL_RESET_WHATSAPP_SESSION === 'true') {
@@ -45,11 +44,12 @@ async function start() {
   if (await shouldRefresh()) {
     await refreshContacts(client);
   }
-  if (!config.collectionMode) startDashboard(client);
+  if (!config.collectionMode) dashboardServer = startDashboard(client);
   console.log('ENEL collection service initialized');
 }
 
 start().catch(err => {
   console.error('Startup failed:', err.message);
-  process.exitCode = 1;
+  if (dashboardServer) dashboardServer.close(() => process.exit(1));
+  else process.exit(1);
 });

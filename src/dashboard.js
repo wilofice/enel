@@ -180,7 +180,7 @@ function startDashboard(client) {
   const port = config.dashboardPort || 3000;
   server.on('error', () => {
     console.error('Dashboard listener failed');
-    process.exitCode = 1;
+    process.exit(1);
   });
   server.listen(port, host, () => console.log(`Dashboard running on http://${host}:${port}`));
   return server;
