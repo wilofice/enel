@@ -129,6 +129,7 @@ function initWhatsApp() {
         if (reconnectAttempts >= 5) {
           connectionStatus.set('ERROR');
           if (!readyOnce) reject(new Error('WhatsApp reconnect limit reached'));
+          else process.exit(1);
         }
         return;
       }
