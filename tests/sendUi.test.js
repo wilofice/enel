@@ -1,5 +1,12 @@
 const { createApp } = require('../src/sendUi');
 
+test('diagnostic logs accept only known events and safe fields', () => {
+  const { diagnosticRecord } = require('../src/sendUi');
+  const record = diagnosticRecord('init_error', { name: 'TimeoutError', message: 'Waiting failed: 60000ms exceeded', token: 'secret', qr: 'secret' });
+  expect(record).toEqual({ event: 'init_error', name: 'TimeoutError', message: 'Waiting failed: 60000ms exceeded' });
+  expect(diagnosticRecord('secret-event', { message: 'secret' })).toBeNull();
+});
+
 test('preserves the auth directory when WhatsApp logs out', async () => {
   const { createPreservingAuth } = require('../src/sendUi');
   class Auth { async logout() { throw new Error('would delete the session'); } }

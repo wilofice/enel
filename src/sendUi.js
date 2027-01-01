@@ -12,6 +12,41 @@ function safeInitError(err) {
   return { name, message: match ? `Waiting failed: ${match[1]}ms exceeded` : 'Détails sensibles masqués' };
 }
 
+function diagnosticRecord(event, fields = {}) {
+  const events = new Set(['start', 'server_listening', 'qr_available', 'authenticated', 'ready', 'auth_failure', 'disconnected', 'client_error', 'init_error', 'page_state']);
+  if (!events.has(event)) return null;
+  if (event === 'init_error') return { event, ...safeInitError(fields) };
+  if (event === 'page_state') return { event, pageAvailable: fields.pageAvailable === true, onWhatsApp: fields.onWhatsApp === true, debugVersionPresent: fields.debugVersionPresent === true, qrCanvasPresent: fields.qrCanvasPresent === true };
+  return { event };
+}
+
+function writeDiagnostic(event, fields) {
+  const record = diagnosticRecord(event, fields);
+  if (!record) return;
+  try {
+    const dir = path.resolve(__dirname, '..', 'logs');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.appendFileSync(path.join(dir, 'send-test-diagnostic.jsonl'), JSON.stringify({ timestamp: new Date().toISOString(), ...record }) + '\n', { encoding: 'utf8', mode: 0o600 });
+  } catch (_) {
+    console.error('Écriture du journal de diagnostic impossible.');
+  }
+}
+
+async function recordPageState(client) {
+  try {
+    if (!client.pupPage || client.pupPage.isClosed()) return writeDiagnostic('page_state', {});
+    const state = await Promise.race([
+      client.pupPage.evaluate(() => ({
+        onWhatsApp: location.hostname === 'web.whatsapp.com',
+        debugVersionPresent: Boolean(window.Debug?.VERSION),
+        qrCanvasPresent: Boolean(document.querySelector('canvas[aria-label]') || document.querySelector('[data-ref] canvas'))
+      })),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 3000))
+    ]);
+    writeDiagnostic('page_state', { pageAvailable: true, ...state });
+  } catch (_) { writeDiagnostic('page_state', {}); }
+}
+
 function clientOptions() {
   const edge = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
   return {
@@ -68,16 +103,18 @@ async function main() {
   const { Client, LocalAuth } = require('whatsapp-web.js');
   const { acquireLock } = require('./lock');
   acquireLock();
+  writeDiagnostic('start');
   const client = new Client({ ...clientOptions(), authStrategy: createPreservingAuth(LocalAuth, { dataPath: path.resolve(__dirname, '..', '.wwebjs_auth') }) });
   const token = crypto.randomBytes(24).toString('hex');
   const status = { state: 'STARTING', qr: null };
-  client.on('qr', qr => { status.state = 'WAITING_QR'; status.qr = qr; });
-  client.on('authenticated', () => { status.state = 'AUTHENTICATED'; status.qr = null; });
-  client.on('ready', () => { status.state = 'READY'; status.qr = null; });
-  client.on('auth_failure', () => { status.state = 'ERROR'; status.qr = null; });
-  client.on('disconnected', () => { status.state = 'DISCONNECTED'; status.qr = null; });
-  client.on('error', () => { status.state = 'ERROR'; status.qr = null; });
+  client.on('qr', qr => { status.state = 'WAITING_QR'; status.qr = qr; writeDiagnostic('qr_available'); });
+  client.on('authenticated', () => { status.state = 'AUTHENTICATED'; status.qr = null; writeDiagnostic('authenticated'); });
+  client.on('ready', () => { status.state = 'READY'; status.qr = null; writeDiagnostic('ready'); });
+  client.on('auth_failure', () => { status.state = 'ERROR'; status.qr = null; writeDiagnostic('auth_failure'); });
+  client.on('disconnected', () => { status.state = 'DISCONNECTED'; status.qr = null; writeDiagnostic('disconnected'); });
+  client.on('error', () => { status.state = 'ERROR'; status.qr = null; writeDiagnostic('client_error'); });
   const server = createApp({ client, token, getStatus: () => status }).listen(0, '127.0.0.1', () => {
+    writeDiagnostic('server_listening');
     const url = `http://127.0.0.1:${server.address().port}/#${token}`;
     if (process.stdin.isTTY && process.stdout.isTTY) {
       console.log('Ouvre cette adresse privée dans ton navigateur si celui-ci ne s’ouvre pas :');
@@ -94,9 +131,11 @@ async function main() {
   client.initialize().catch(err => {
     status.state = 'ERROR';
     const safe = safeInitError(err);
+    writeDiagnostic('init_error', err);
+    recordPageState(client);
     console.error(`Démarrage WhatsApp impossible : ${safe.name} : ${safe.message}`);
   });
 }
 
 if (require.main === module) main().catch(() => { console.error('Démarrage impossible.'); process.exitCode = 1; });
-module.exports = { createApp, safeInitError, clientOptions, createPreservingAuth };
+module.exports = { createApp, safeInitError, clientOptions, createPreservingAuth, diagnosticRecord };
