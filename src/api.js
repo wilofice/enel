@@ -120,8 +120,10 @@ function createApi({ pool, connectionStatus, mediaRoot }) {
     values.push(limit, offset);
     const result = await pool.query(
       `SELECT m.id, m.chatId, m.senderId, m.fromMe, m.timestamp, m.body, m.messageType,
-              c.name AS contactName, a.mimeType, a.byteSize, a.status AS mediaStatus
+              c.name AS contactName, sc.name AS senderName,
+              a.mimeType, a.byteSize, a.status AS mediaStatus
        FROM Messages m LEFT JOIN Contacts c ON c.id=m.chatId
+       LEFT JOIN Contacts sc ON sc.id=m.senderId
        LEFT JOIN LATERAL (SELECT mimeType, byteSize, status FROM Attachments
                           WHERE messageId=m.id ORDER BY id DESC LIMIT 1) a ON true
        ${where} ORDER BY m.timestamp DESC, m.id DESC
