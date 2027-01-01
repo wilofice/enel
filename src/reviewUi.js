@@ -13,6 +13,10 @@ const {
   getCampaignDefaultMessage,
   updateCampaignDefaultMessage,
   updateRecipientCustomMessage,
+  listApprovedForPersonalization,
+  saveRecipientBrief,
+  saveRecipientDraft,
+  decideRecipientMessage,
   recordRecipientDecision,
   getResumeCursor
 } = require('./campaignStore');
@@ -174,7 +178,16 @@ function formatRecipientRow(row) {
     reviewReason: row.reviewreason || '',
     reviewedAt: row.reviewedat || null,
     customMessage: row.custommessage || null,
-    sendState: row.sendstate
+    sendState: row.sendstate,
+    relationCategory: row.relationcategory || null,
+    tonePreference: row.tonepreference || null,
+    personalizationNotes: row.personalizationnotes || '',
+    draftMessage: row.draftmessage || null,
+    draftUpdatedAt: row.draftupdatedat || null,
+    draftAuthor: row.draftauthor || null,
+    messageStatus: row.messagestatus || 'needs_brief',
+    messageFeedback: row.messagefeedback || '',
+    messageApprovedAt: row.messageapprovedat || null
   };
 }
 
@@ -445,6 +458,103 @@ function createReviewApp({
     try {
       const result = updateCampaignDefaultMessage(dbPool, campaignId, defaultMessage, { actor });
       res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.get('/api/personalization', (req, res) => {
+    const messageStatus = typeof req.query.status === 'string' && req.query.status !== 'all'
+      ? req.query.status
+      : null;
+    const relationCategory = typeof req.query.relation === 'string' && req.query.relation !== 'all'
+      ? req.query.relation
+      : null;
+    const query = typeof req.query.q === 'string' ? req.query.q : '';
+    const summary = getCampaignSummary(dbPool, campaignId);
+    if (!summary) {
+      return res.status(404).json({ error: 'Campagne introuvable.' });
+    }
+    const { rows, counts } = listApprovedForPersonalization(dbPool, campaignId, {
+      messageStatus,
+      relationCategory,
+      query
+    });
+    res.json({
+      standalone: true,
+      whatsappProcessActive: false,
+      sendAuthorized: summary.sendAuthorized,
+      isLocalhost: isLoopbackIp(getClientIp(req)),
+      lanEnabled: allowLan,
+      defaultMessage: getCampaignDefaultMessage(dbPool, campaignId),
+      counts,
+      items: rows.map(formatRecipientRow)
+    });
+  });
+
+  app.post('/api/recipients/:id/brief', (req, res) => {
+    const recipientId = Number(req.params.id);
+    if (!Number.isInteger(recipientId) || recipientId < 1) {
+      return res.status(400).json({ error: 'Identifiant contact invalide.' });
+    }
+    const { relationCategory, tonePreference, personalizationNotes } = req.body || {};
+    const actor = isLoopbackIp(getClientIp(req)) ? 'operator_web_ui' : 'operator_mobile_lan';
+    try {
+      const result = saveRecipientBrief(dbPool, {
+        campaignId,
+        recipientId,
+        relationCategory,
+        tonePreference,
+        personalizationNotes,
+        actor
+      });
+      const updated = listApprovedForPersonalization(dbPool, campaignId);
+      const itemRow = updated.rows.find(r => r.id === recipientId);
+      res.json({
+        ok: true,
+        result,
+        item: itemRow ? formatRecipientRow(itemRow) : null,
+        counts: updated.counts
+      });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/recipients/:id/message-decision', (req, res) => {
+    const recipientId = Number(req.params.id);
+    if (!Number.isInteger(recipientId) || recipientId < 1) {
+      return res.status(400).json({ error: 'Identifiant contact invalide.' });
+    }
+    const { action, draftMessage, finalMessage, feedback } = req.body || {};
+    const actor = isLoopbackIp(getClientIp(req)) ? 'operator_web_ui' : 'operator_mobile_lan';
+    try {
+      let result;
+      if (action === 'save_draft') {
+        result = saveRecipientDraft(dbPool, {
+          campaignId,
+          recipientId,
+          draftMessage,
+          actor
+        });
+      } else {
+        result = decideRecipientMessage(dbPool, {
+          campaignId,
+          recipientId,
+          action,
+          finalMessage,
+          feedback,
+          actor
+        });
+      }
+      const updated = listApprovedForPersonalization(dbPool, campaignId);
+      const itemRow = updated.rows.find(r => r.id === recipientId);
+      res.json({
+        ok: true,
+        result,
+        item: itemRow ? formatRecipientRow(itemRow) : null,
+        counts: updated.counts
+      });
     } catch (err) {
       res.status(400).json({ error: err.message });
     }

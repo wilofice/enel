@@ -5,6 +5,27 @@ const { sanitizeContactName, pickPreferredContactName } = require('./contactName
 const { recordAuditEvent } = require('./auditLog');
 
 const REVIEW_STATUSES = new Set(['pending', 'approved', 'excluded', 'deferred']);
+const RELATION_CATEGORIES = new Set([
+  'close_affinity',
+  'work_pro',
+  'long_time_no_talk',
+  'family',
+  'friend',
+  'other'
+]);
+const TONE_PREFERENCES = new Set([
+  'tu_warm',
+  'tu_neutral',
+  'vous_pro',
+  'vous_warm'
+]);
+const MESSAGE_STATUSES = new Set([
+  'needs_brief',
+  'brief_ready',
+  'draft_ready',
+  'revision_requested',
+  'message_approved'
+]);
 const MANUAL_RESOLUTIONS = new Set([
   'confirmed_sent_in_whatsapp',
   'confirmed_not_sent_retry_allowed',
@@ -686,6 +707,352 @@ function updateRecipientCustomMessage(dbPool, { campaignId, recipientId, customM
   });
 }
 
+function listApprovedForPersonalization(dbPool, campaignId = 'new-year-2027', {
+  messageStatus = null,
+  relationCategory = null,
+  query = ''
+} = {}) {
+  const terms = ["r.campaignId = $1", "r.reviewStatus = 'approved'"];
+  const values = [campaignId];
+
+  if (messageStatus && MESSAGE_STATUSES.has(messageStatus)) {
+    values.push(messageStatus);
+    terms.push(`r.messageStatus = $${values.length}`);
+  }
+  if (relationCategory && RELATION_CATEGORIES.has(relationCategory)) {
+    values.push(relationCategory);
+    terms.push(`r.relationCategory = $${values.length}`);
+  }
+  const trimmed = String(query || '').trim();
+  if (trimmed) {
+    values.push(`%${trimmed.slice(0, 120)}%`);
+    const idx = values.length;
+    terms.push(`(
+      LOWER(COALESCE(r.displayNameSnapshot, '')) LIKE LOWER($${idx})
+      OR LOWER(COALESCE(r.resolvedPhoneE164, '')) LIKE LOWER($${idx})
+      OR LOWER(COALESCE(r.personalizationNotes, '')) LIKE LOWER($${idx})
+      OR LOWER(COALESCE(r.draftMessage, '')) LIKE LOWER($${idx})
+    )`);
+  }
+
+  const rows = dbPool.querySync(
+    `SELECT r.id, r.queueOrder, r.batchNumber, r.positionInBatch, r.sourceOrder,
+            r.cohort, r.contactId, r.sourceChatId, r.displayNameSnapshot,
+            r.resolvedPhoneE164, r.lastOutgoing2026At, r.reviewStatus, r.reviewReason,
+            r.reviewedAt, r.customMessage, r.sendState,
+            r.relationCategory, r.tonePreference, r.personalizationNotes,
+            r.draftMessage, r.draftUpdatedAt, r.draftAuthor,
+            r.messageStatus, r.messageFeedback, r.messageApprovedAt, r.messageApprovedBy
+       FROM CampaignRecipients r
+      WHERE ${terms.join(' AND ')}
+      ORDER BY r.cohort ASC, r.queueOrder ASC`,
+    values
+  ).rows;
+
+  const statusRows = dbPool.querySync(
+    `SELECT messageStatus, relationCategory, COUNT(*) AS cnt
+       FROM CampaignRecipients
+      WHERE campaignId = $1 AND reviewStatus = 'approved'
+      GROUP BY messageStatus, relationCategory`,
+    [campaignId]
+  ).rows;
+
+  const counts = {
+    totalApproved: 0,
+    byMessageStatus: {
+      needs_brief: 0,
+      brief_ready: 0,
+      draft_ready: 0,
+      revision_requested: 0,
+      message_approved: 0
+    },
+    byRelationCategory: {}
+  };
+
+  for (const row of statusRows) {
+    const cnt = Number(row.cnt || 0);
+    counts.totalApproved += cnt;
+    if (counts.byMessageStatus[row.messagestatus] !== undefined) {
+      counts.byMessageStatus[row.messagestatus] += cnt;
+    }
+    if (row.relationcategory) {
+      counts.byRelationCategory[row.relationcategory] = (counts.byRelationCategory[row.relationcategory] || 0) + cnt;
+    }
+  }
+
+  return { rows, counts };
+}
+
+function saveRecipientBrief(dbPool, {
+  campaignId,
+  recipientId,
+  relationCategory = undefined,
+  tonePreference = undefined,
+  personalizationNotes = undefined,
+  actor = 'operator'
+}) {
+  const now = new Date().toISOString();
+  return dbPool.transactionSync(() => {
+    const rec = dbPool.querySync(
+      `SELECT id, reviewStatus, sendState, relationCategory, tonePreference,
+              personalizationNotes, draftMessage, messageStatus
+         FROM CampaignRecipients
+        WHERE id = $1 AND campaignId = $2`,
+      [recipientId, campaignId]
+    ).rows[0];
+    if (!rec) throw new Error(`Campaign recipient ${recipientId} not found`);
+    if (rec.reviewstatus !== 'approved') {
+      throw new Error('Personalization is only available for approved contacts');
+    }
+    if (['prepared', 'in_progress', 'server_acknowledged', 'delivered', 'uncertain'].includes(rec.sendstate)) {
+      throw new Error(`Cannot edit brief while sendState is ${rec.sendstate}`);
+    }
+
+    let nextRelation = rec.relationcategory;
+    if (relationCategory !== undefined) {
+      if (relationCategory === null || relationCategory === '') {
+        nextRelation = null;
+      } else if (RELATION_CATEGORIES.has(relationCategory)) {
+        nextRelation = relationCategory;
+      } else {
+        throw new Error(`Invalid relationCategory: ${relationCategory}`);
+      }
+    }
+
+    let nextTone = rec.tonepreference;
+    if (tonePreference !== undefined) {
+      if (tonePreference === null || tonePreference === '') {
+        nextTone = null;
+      } else if (TONE_PREFERENCES.has(tonePreference)) {
+        nextTone = tonePreference;
+      } else {
+        throw new Error(`Invalid tonePreference: ${tonePreference}`);
+      }
+    }
+
+    let nextNotes = rec.personalizationnotes;
+    if (personalizationNotes !== undefined) {
+      const cleaned = personalizationNotes === null ? '' : String(personalizationNotes).trim();
+      if (cleaned.length > 2000) throw new Error('Personalization notes must be at most 2000 characters');
+      nextNotes = cleaned || null;
+    }
+
+    const hasBrief = Boolean(nextRelation || nextTone || nextNotes);
+    let nextMessageStatus;
+    if (!hasBrief && !rec.draftmessage) {
+      nextMessageStatus = 'needs_brief';
+    } else if (rec.messagestatus === 'message_approved' || rec.messagestatus === 'draft_ready') {
+      // Brief changed after a draft/approval: require re-draft / re-validation so stale text is never sent.
+      nextMessageStatus = hasBrief ? 'brief_ready' : 'needs_brief';
+    } else if (rec.messagestatus === 'revision_requested') {
+      nextMessageStatus = 'revision_requested';
+    } else {
+      nextMessageStatus = hasBrief ? 'brief_ready' : 'needs_brief';
+    }
+
+    dbPool.querySync(
+      `UPDATE CampaignRecipients
+          SET relationCategory = $2,
+              tonePreference = $3,
+              personalizationNotes = $4,
+              messageStatus = $5,
+              messageApprovedAt = CASE WHEN $5 <> 'message_approved' THEN NULL ELSE messageApprovedAt END,
+              messageApprovedBy = CASE WHEN $5 <> 'message_approved' THEN NULL ELSE messageApprovedBy END,
+              updatedAt = $6
+        WHERE id = $1`,
+      [recipientId, nextRelation, nextTone, nextNotes, nextMessageStatus, now]
+    );
+
+    recordAuditEvent(dbPool, {
+      category: 'personalization',
+      event: 'recipient_brief_saved',
+      entityType: 'campaign_recipient',
+      entityId: String(recipientId),
+      actor,
+      metadata: {
+        campaignId,
+        relationCategory: nextRelation,
+        tonePreference: nextTone,
+        hasNotes: Boolean(nextNotes),
+        messageStatus: nextMessageStatus
+      }
+    });
+
+    return {
+      recipientId,
+      relationCategory: nextRelation,
+      tonePreference: nextTone,
+      personalizationNotes: nextNotes,
+      messageStatus: nextMessageStatus
+    };
+  });
+}
+
+function saveRecipientDraft(dbPool, {
+  campaignId,
+  recipientId,
+  draftMessage,
+  actor = 'agent'
+}) {
+  const cleaned = String(draftMessage || '').trim();
+  if (!cleaned || cleaned.length > 4000) {
+    throw new Error('Draft message must be between 1 and 4000 characters');
+  }
+  const now = new Date().toISOString();
+  return dbPool.transactionSync(() => {
+    const rec = dbPool.querySync(
+      'SELECT id, reviewStatus, sendState FROM CampaignRecipients WHERE id = $1 AND campaignId = $2',
+      [recipientId, campaignId]
+    ).rows[0];
+    if (!rec) throw new Error(`Campaign recipient ${recipientId} not found`);
+    if (rec.reviewstatus !== 'approved') {
+      throw new Error('Drafting is only available for approved contacts');
+    }
+    if (['prepared', 'in_progress', 'server_acknowledged', 'delivered', 'uncertain'].includes(rec.sendstate)) {
+      throw new Error(`Cannot save draft while sendState is ${rec.sendstate}`);
+    }
+
+    dbPool.querySync(
+      `UPDATE CampaignRecipients
+          SET draftMessage = $2,
+              draftUpdatedAt = $3,
+              draftAuthor = $4,
+              messageStatus = 'draft_ready',
+              messageFeedback = NULL,
+              messageApprovedAt = NULL,
+              messageApprovedBy = NULL,
+              updatedAt = $3
+        WHERE id = $1`,
+      [recipientId, cleaned, now, actor]
+    );
+
+    recordAuditEvent(dbPool, {
+      category: 'personalization',
+      event: 'recipient_draft_saved',
+      entityType: 'campaign_recipient',
+      entityId: String(recipientId),
+      actor,
+      metadata: {
+        campaignId,
+        draftSha256Prefix: sha256Text(cleaned).slice(0, 16),
+        charLength: cleaned.length
+      }
+    });
+
+    return {
+      recipientId,
+      draftMessage: cleaned,
+      draftUpdatedAt: now,
+      draftAuthor: actor,
+      messageStatus: 'draft_ready'
+    };
+  });
+}
+
+function decideRecipientMessage(dbPool, {
+  campaignId,
+  recipientId,
+  action,
+  finalMessage = undefined,
+  feedback = null,
+  actor = 'operator'
+}) {
+  const now = new Date().toISOString();
+  return dbPool.transactionSync(() => {
+    const rec = dbPool.querySync(
+      `SELECT id, reviewStatus, sendState, draftMessage, customMessage,
+              relationCategory, tonePreference, personalizationNotes
+         FROM CampaignRecipients
+        WHERE id = $1 AND campaignId = $2`,
+      [recipientId, campaignId]
+    ).rows[0];
+    if (!rec) throw new Error(`Campaign recipient ${recipientId} not found`);
+    if (rec.reviewstatus !== 'approved') {
+      throw new Error('Message validation is only available for approved contacts');
+    }
+    if (['prepared', 'in_progress', 'server_acknowledged', 'delivered', 'uncertain'].includes(rec.sendstate)) {
+      throw new Error(`Cannot validate message while sendState is ${rec.sendstate}`);
+    }
+
+    if (action === 'approve') {
+      const candidate = finalMessage !== undefined ? String(finalMessage || '').trim() : String(rec.draftmessage || rec.custommessage || '').trim();
+      if (!candidate || candidate.length > 4000) {
+        throw new Error('Un texte de message non vide est requis pour valider.');
+      }
+      dbPool.querySync(
+        `UPDATE CampaignRecipients
+            SET draftMessage = $2,
+                customMessage = $2,
+                draftUpdatedAt = $3,
+                messageStatus = 'message_approved',
+                messageFeedback = NULL,
+                messageApprovedAt = $3,
+                messageApprovedBy = $4,
+                updatedAt = $3
+          WHERE id = $1`,
+        [recipientId, candidate, now, actor]
+      );
+      recordAuditEvent(dbPool, {
+        category: 'personalization',
+        event: 'recipient_message_approved',
+        entityType: 'campaign_recipient',
+        entityId: String(recipientId),
+        actor,
+        metadata: { campaignId, messageSha256Prefix: sha256Text(candidate).slice(0, 16) }
+      });
+      return { recipientId, messageStatus: 'message_approved', approvedMessage: candidate };
+    }
+
+    if (action === 'request_revision') {
+      const cleanFeedback = feedback ? String(feedback).trim().slice(0, 1000) : null;
+      dbPool.querySync(
+        `UPDATE CampaignRecipients
+            SET messageStatus = 'revision_requested',
+                messageFeedback = $2,
+                messageApprovedAt = NULL,
+                messageApprovedBy = NULL,
+                updatedAt = $3
+          WHERE id = $1`,
+        [recipientId, cleanFeedback, now]
+      );
+      recordAuditEvent(dbPool, {
+        category: 'personalization',
+        event: 'recipient_message_revision_requested',
+        entityType: 'campaign_recipient',
+        entityId: String(recipientId),
+        actor,
+        metadata: { campaignId, hasFeedback: Boolean(cleanFeedback) }
+      });
+      return { recipientId, messageStatus: 'revision_requested', messageFeedback: cleanFeedback };
+    }
+
+    if (action === 'unapprove') {
+      const hasBrief = Boolean(rec.relationcategory || rec.tonepreference || rec.personalizationnotes);
+      const nextStatus = rec.draftmessage ? 'draft_ready' : (hasBrief ? 'brief_ready' : 'needs_brief');
+      dbPool.querySync(
+        `UPDATE CampaignRecipients
+            SET messageStatus = $2,
+                messageApprovedAt = NULL,
+                messageApprovedBy = NULL,
+                updatedAt = $3
+          WHERE id = $1`,
+        [recipientId, nextStatus, now]
+      );
+      recordAuditEvent(dbPool, {
+        category: 'personalization',
+        event: 'recipient_message_unapproved',
+        entityType: 'campaign_recipient',
+        entityId: String(recipientId),
+        actor,
+        metadata: { campaignId, nextStatus }
+      });
+      return { recipientId, messageStatus: nextStatus };
+    }
+
+    throw new Error(`Invalid message decision action: ${action}`);
+  });
+}
+
 function recordRecipientDecision(dbPool, {
   campaignId,
   recipientId,
@@ -921,6 +1288,9 @@ function prepareSendAttempt(dbPool, {
     }
     if (rec.reviewstatus !== 'approved') {
       throw new Error(`Recipient ${recipientId} is not approved (status=${rec.reviewstatus})`);
+    }
+    if (['brief_ready', 'draft_ready', 'revision_requested'].includes(rec.messagestatus)) {
+      throw new Error(`Recipient ${recipientId} message is pending personalization validation (messageStatus=${rec.messagestatus})`);
     }
     if (rec.sendstate === 'uncertain') {
       throw new Error(`Recipient ${recipientId} has an uncertain send result; manual verification required before any retry`);
@@ -1404,6 +1774,10 @@ module.exports = {
   getCampaignDefaultMessage,
   updateCampaignDefaultMessage,
   updateRecipientCustomMessage,
+  listApprovedForPersonalization,
+  saveRecipientBrief,
+  saveRecipientDraft,
+  decideRecipientMessage,
   recordRecipientDecision,
   getResumeCursor,
   setCampaignSendAuthorization,

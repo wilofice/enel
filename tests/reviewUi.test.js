@@ -3,7 +3,13 @@ const os = require('os');
 const path = require('path');
 const { createSqlitePool } = require('../src/db');
 const setupDb = require('../src/setupDb');
-const { importNewYearCampaignFiles } = require('../src/campaignStore');
+const {
+  importNewYearCampaignFiles,
+  saveRecipientDraft,
+  setCampaignSendAuthorization,
+  setBatchSendAuthorization,
+  prepareSendAttempt
+} = require('../src/campaignStore');
 const { createReviewApp } = require('../src/reviewUi');
 
 function createFixture(dir) {
@@ -222,6 +228,103 @@ describe('ENEL standalone Review UI', () => {
       const body = await unlocked.json();
       expect(body.standalone).toBe(true);
       expect(body.sendAuthorized).toBe(false);
+    } finally {
+      if (server) server.close();
+      pool.closeSync();
+    }
+  });
+
+  test('Step 2 personalization page only shows approved contacts and enforces brief -> draft -> validation lifecycle', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enel-review-step2-'));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, 'enel.sqlite');
+    const pool = createSqlitePool(dbPath);
+    let server = null;
+
+    try {
+      await setupDb(pool);
+      importNewYearCampaignFiles(pool, createFixture(dir));
+      const app = createReviewApp({ dbPool: pool });
+      server = app.listen(0, '127.0.0.1');
+      await new Promise(resolve => server.once('listening', resolve));
+      const root = `http://127.0.0.1:${server.address().port}`;
+
+      // Approve 2 contacts and exclude 1 contact in Step 1
+      const b1 = await (await fetch(`${root}/api/batch?cohort=named_first`)).json();
+      await fetch(`${root}/api/recipients/${b1.items[0].id}/decision`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision: 'approved' })
+      });
+      await fetch(`${root}/api/recipients/${b1.items[1].id}/decision`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision: 'excluded', reason: 'Pro' })
+      });
+      await fetch(`${root}/api/recipients/${b1.items[2].id}/decision`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision: 'approved' })
+      });
+
+      // Step 2 HTML serves cleanly
+      const pageRes = await fetch(`${root}/messages.html`);
+      expect(pageRes.status).toBe(200);
+
+      // /api/personalization returns ONLY the 2 approved contacts
+      const pers1 = await (await fetch(`${root}/api/personalization`)).json();
+      expect(pers1.counts.totalApproved).toBe(2);
+      expect(pers1.items).toHaveLength(2);
+      expect(pers1.items.every(i => i.reviewStatus === 'approved')).toBe(true);
+
+      const targetId = pers1.items[0].id;
+
+      // Operator saves brief -> transitions to brief_ready
+      const briefRes = await (await fetch(`${root}/api/recipients/${targetId}/brief`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          relationCategory: 'long_time_no_talk',
+          tonePreference: 'tu_warm',
+          personalizationNotes: 'Pas écrit depuis 8 mois, reprendre contact en douceur.'
+        })
+      })).json();
+      expect(briefRes.ok).toBe(true);
+      expect(briefRes.item.messageStatus).toBe('brief_ready');
+
+      // Safety check: even if campaign/batch were authorized, sending is blocked while brief/draft not validated
+      setCampaignSendAuthorization(pool, 'new-year-2027', true);
+      setBatchSendAuthorization(pool, { campaignId: 'new-year-2027', cohort: 'named_first', batchNumber: 1, authorized: true });
+      expect(() => prepareSendAttempt(pool, { campaignId: 'new-year-2027', recipientId: targetId }))
+        .toThrow(/pending personalization validation/i);
+
+      // Agent writes personalized draft -> draft_ready
+      const drafted = saveRecipientDraft(pool, {
+        campaignId: 'new-year-2027',
+        recipientId: targetId,
+        draftMessage: 'Salut Alice ! Ça fait un moment, je profite de cette nouvelle année 2027 pour te souhaiter le meilleur.',
+        actor: 'agent'
+      });
+      expect(drafted.messageStatus).toBe('draft_ready');
+
+      // Operator requests revision -> revision_requested
+      const revRes = await (await fetch(`${root}/api/recipients/${targetId}/message-decision`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'request_revision', feedback: 'Plus court' })
+      })).json();
+      expect(revRes.item.messageStatus).toBe('revision_requested');
+      expect(revRes.item.messageFeedback).toBe('Plus court');
+
+      // Operator validates final message -> message_approved
+      const appRes = await (await fetch(`${root}/api/recipients/${targetId}/message-decision`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'approve', finalMessage: 'Salut Alice ! Très belle année 2027 à toi, au plaisir de se donner des nouvelles.' })
+      })).json();
+      expect(appRes.item.messageStatus).toBe('message_approved');
+      expect(appRes.item.customMessage).toContain('Très belle année 2027');
+
+      // Modifying brief after approval invalidates approval so stale text is never sent
+      const reBrief = await (await fetch(`${root}/api/recipients/${targetId}/brief`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ personalizationNotes: 'Mentionner aussi le projet commun.' })
+      })).json();
+      expect(reBrief.item.messageStatus).toBe('brief_ready');
     } finally {
       if (server) server.close();
       pool.closeSync();

@@ -204,6 +204,11 @@
 
     els.mobilePairBtn.classList.toggle('hidden', !(state.overview.isLocalhost && state.overview.lanEnabled));
 
+    const step2Link = document.getElementById('step2Link');
+    if (step2Link) {
+      step2Link.textContent = `2. Messages (${state.overview.campaign.totals.byReviewStatus.approved} approuvés)`;
+    }
+
     els.tabNamed.textContent = `${state.overview.campaign.totals.named_first} nommés`;
     els.tabUnnamed.textContent = `${state.overview.campaign.totals.unnamed_deferred} sans nom`;
     els.tabNamed.classList.toggle('active', state.cohort === 'named_first');

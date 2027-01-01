@@ -294,6 +294,24 @@ const SQLITE_MIGRATIONS = [
       `CREATE INDEX IF NOT EXISTS audit_events_category_idx
          ON AuditEvents(category, createdAt DESC)`
     ]
+  },
+  {
+    version: 3,
+    name: '003_message_personalization_workflow',
+    statements: [
+      `ALTER TABLE CampaignRecipients ADD COLUMN relationCategory TEXT`,
+      `ALTER TABLE CampaignRecipients ADD COLUMN tonePreference TEXT`,
+      `ALTER TABLE CampaignRecipients ADD COLUMN personalizationNotes TEXT`,
+      `ALTER TABLE CampaignRecipients ADD COLUMN draftMessage TEXT`,
+      `ALTER TABLE CampaignRecipients ADD COLUMN draftUpdatedAt TEXT`,
+      `ALTER TABLE CampaignRecipients ADD COLUMN draftAuthor TEXT`,
+      `ALTER TABLE CampaignRecipients ADD COLUMN messageStatus TEXT NOT NULL DEFAULT 'needs_brief'`,
+      `ALTER TABLE CampaignRecipients ADD COLUMN messageFeedback TEXT`,
+      `ALTER TABLE CampaignRecipients ADD COLUMN messageApprovedAt TEXT`,
+      `ALTER TABLE CampaignRecipients ADD COLUMN messageApprovedBy TEXT`,
+      `CREATE INDEX IF NOT EXISTS campaign_recipients_msg_status_idx
+         ON CampaignRecipients(campaignId, reviewStatus, messageStatus, queueOrder)`
+    ]
   }
 ];
 
