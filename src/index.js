@@ -9,7 +9,7 @@ const startDashboard = require('./dashboard');
 const { acquireLock } = require('./lock');
 const { refreshContacts, shouldRefresh } = require('./updateContacts');
 
-const AUTH_DIR = path.join(__dirname, '..', '.wwebjs_auth');
+const AUTH_DIR = path.resolve(__dirname, '..', '.wwebjs_auth');
 
 async function clearWhatsAppSession() {
   try {
@@ -34,6 +34,7 @@ async function start() {
   if (process.env.ENEL_RESET_WHATSAPP_SESSION === 'true') {
     await clearWhatsAppSession();
   }
+  startDashboard(null);
   const client = await initWhatsApp();
   if (!config.skipFetchHistory) {
     await maybeFetchHistory(client);
@@ -44,10 +45,10 @@ async function start() {
   if (await shouldRefresh()) {
     await refreshContacts(client);
   }
-  startDashboard(client);
   console.log('ENEL collection service initialized');
 }
 
 start().catch(err => {
-  console.error('Startup failed', err);
+  console.error('Startup failed:', err.message);
+  process.exitCode = 1;
 });

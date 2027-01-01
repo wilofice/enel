@@ -1,8 +1,10 @@
 const { Client, LocalAuth } = require('whatsapp-web.js');
+const path = require('path');
 const qrcode = require('qrcode-terminal');
 const config = require('./config');
 const { logMessageDetails } = require('./messageLogger');
 const PluginManager = require('./pluginManager');
+const connectionStatus = require('./connectionStatus');
 
 // logMessageDetails is provided by messageLogger.js
 
@@ -42,7 +44,7 @@ async function processQueue() {
 async function handleIncoming(client, msg) {
   await logMessageDetails(msg);
 
-  if (!generateDraftMessages) return;
+  if (msg.fromMe || !generateDraftMessages) return;
 
   const { getHistory } = require('./history');
   const { draftReply } = require('./llm');
@@ -69,8 +71,6 @@ async function handleIncoming(client, msg) {
   if (!draft) return;
   const originalId = msg.id._serialized || msg.id;
   await logAiReply(originalId, draft, 'draft', null);
-  console.log('Incoming message body: ', msg.body);
-  console.log('History of messages is : ', history.map(record => record.text));
   const finalText = await confirmDraft(draft);
   if (finalText) {
     const sent = await sendMessage(client, msg.from, finalText, msg.id._serialized || msg.id);
@@ -85,75 +85,106 @@ const webVersionRemotePath =
 const strictWebCache =
   typeof config.webVersionCacheStrict === 'boolean' ? config.webVersionCacheStrict : false;
 
+const authDir = path.resolve(__dirname, '..', '.wwebjs_auth');
+let activeClient = null;
+let reconnectTimer = null;
+let reconnectAttempts = 0;
+let startPromise = null;
+
 function initWhatsApp() {
-  return new Promise((resolve, reject) => {
-    const client = new Client({
-      authStrategy: new LocalAuth(),
+  if (startPromise) return startPromise;
+  startPromise = new Promise((resolve, reject) => {
+    let readyOnce = false;
+    function scheduleReconnect() {
+      if (reconnectTimer || reconnectAttempts >= 5) {
+        if (reconnectAttempts >= 5) {
+          connectionStatus.set('ERROR');
+          if (!readyOnce) reject(new Error('WhatsApp reconnect limit reached'));
+        }
+        return;
+      }
+      const delay = Math.min(5000 * (2 ** reconnectAttempts), 60000);
+      reconnectAttempts += 1;
+      reconnectTimer = setTimeout(async () => {
+        reconnectTimer = null;
+        const old = activeClient;
+        activeClient = null;
+        try { if (old) await old.destroy(); } catch (_) { /* stale browser */ }
+        begin();
+      }, delay);
+    }
+
+    function begin() {
+      connectionStatus.set('STARTING');
+      const client = createClient();
+      activeClient = client;
+      client.on('qr', (qr) => {
+        connectionStatus.set('WAITING_QR');
+        qrcode.generate(qr, { small: true });
+        console.log('Scan the QR code above to authenticate');
+      });
+      client.on('authenticated', () => {
+        connectionStatus.set('AUTHENTICATED');
+        console.log('WhatsApp authenticated');
+      });
+      client.on('ready', () => {
+        connectionStatus.set('READY');
+        reconnectAttempts = 0;
+        console.log('WhatsApp client ready');
+        if (!config.collectionMode) {
+          pluginManager = new PluginManager({ client, db: null, config });
+          pluginManager.loadPlugins();
+        }
+        if (!readyOnce) { readyOnce = true; resolve(client); }
+      });
+      client.on('disconnected', () => {
+        if (activeClient !== client) return;
+        connectionStatus.set('DISCONNECTED');
+        console.warn('WhatsApp disconnected');
+        scheduleReconnect();
+      });
+      client.on('auth_failure', () => {
+        connectionStatus.set('ERROR');
+        console.error('WhatsApp authentication failed');
+        if (!readyOnce) reject(new Error('WhatsApp authentication failed'));
+      });
+      client.on('error', () => {
+        if (activeClient !== client) return;
+        connectionStatus.set('ERROR');
+        console.error('WhatsApp client error');
+        scheduleReconnect();
+      });
+      client.on('message_create', (msg) => {
+        if (!isRealContactMessage(msg)) return;
+        enqueueMessage(client, msg);
+      });
+      console.log('Initializing WhatsApp client...');
+      Promise.resolve().then(() => client.initialize()).catch(() => {
+        connectionStatus.set('ERROR');
+        console.error('WhatsApp initialization failed');
+        scheduleReconnect();
+      });
+    }
+    begin();
+  });
+  return startPromise;
+}
+
+function createClient() {
+    return new Client({
+      authStrategy: new LocalAuth({ dataPath: authDir }),
       puppeteer: {
         args: [
-          '--no-sandbox',
-          '--disable-setuid-sandbox',
-          '--disable-dev-shm-usage',
-          '--disable-accelerated-2d-canvas',
-          '--no-first-run',
-          '--no-zygote',
-          '--disable-gpu'
+          '--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage',
+          '--disable-accelerated-2d-canvas', '--no-first-run', '--no-zygote', '--disable-gpu'
         ],
-        headless: true,
+        headless: true
       },
       webVersion,
-      webVersionCache: {
-        type: 'remote',
-        remotePath: webVersionRemotePath,
-        strict: strictWebCache
-      }
+      webVersionCache: { type: 'remote', remotePath: webVersionRemotePath, strict: strictWebCache }
     });
-
-    client.on('qr', (qr) => {
-      qrcode.generate(qr, { small: true });
-      console.log('Scan the QR code above to authenticate');
-    });
-
-    client.on('ready', () => {
-      console.log('WhatsApp client ready');
-      pluginManager = new PluginManager({ client, db: null, config });
-      pluginManager.loadPlugins();
-      resolve(client);
-    });
-
-    client.on('authenticated', () => {
-      console.log('WhatsApp client authenticated - waiting for ready...');
-    });
-
-    client.on('loading_screen', (percent, message) => {
-      console.log('WhatsApp loading screen:', percent, message);
-    });
-
-    client.on('disconnected', (reason) => {
-      console.log('WhatsApp client disconnected:', reason);
-    });
-    client.on('auth_failure', (msg) => {
-      console.error('Authentication failure', msg);
-      reject(new Error('Authentication failed'));
-    });
-
-    client.on('error', (err) => {
-      console.error('WhatsApp client error', err);
-    });
-
-    client.on('message_create', async (msg) => {
-      if (!isRealContactMessage(msg)) return;
-      if (msg.fromMe) {
-        await logMessageDetails(msg);
-        if (pluginManager) pluginManager.emit('outgoing', msg);
-      } else {
-        enqueueMessage(client, msg);
-      }
-    });
-
-    console.log('Initializing WhatsApp client...');
-    client.initialize();
-  });
 }
+
+
 
 module.exports = initWhatsApp;
