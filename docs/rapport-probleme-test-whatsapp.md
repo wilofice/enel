@@ -1,5 +1,11 @@
 # Rapport de diagnostic — test d'envoi WhatsApp ENEL
 
+## État le plus récent — envoi web réussi, correction du terminal
+
+L'utilisateur confirme qu'un message envoyé depuis l'interface web est effectivement parti. Le journal terminal montre au contraire un retour de l'appel d'envoi en moins d'une seconde, suivi de la fermeture immédiate du navigateur. La bibliothèque utilise `waitUntilMsgSent=false` par défaut : elle peut retourner après la création locale du message, avant la fin de l'opération d'envoi. La fermeture prématurée est une explication plausible de la différence observée, sans preuve rétroactive de l'état des messages précédents.
+
+Le chemin partagé d'envoi active désormais `waitUntilMsgSent=true`. Le terminal attend ensuite un accusé serveur pour le message précis envoyé (ou relit uniquement ce message pour couvrir une course entre événements), au maximum 20 secondes. Le journal enregistre `server_acknowledged` sans identifiant de message, numéro ou contenu. Un délai dépassé est annoncé comme incertain et ne provoque aucune nouvelle tentative. Les 29 tests automatisés passent. Aucun envoi réel supplémentaire n'a été exécuté pendant cette correction ; le nouvel essai terminal reste à effectuer par l'utilisateur. Conserver la session actuelle et fermer le lanceur web avant d'ouvrir le lanceur terminal pour éviter deux instances.
+
 ## Mise à jour après diagnostic de l'orchestrateur
 
 L'orchestrateur rapporte un essai en lecture seule sur ce Dell, avec un profil LocalAuth temporaire vierge : réponse HTTP 200 de WhatsApp Web et événement QR après 14,8 secondes. Ce résultat suggère un problème lié au profil précédent ou à une latence ponctuelle ; il ne permet pas de trancher entre ces causes. Le profil de travail incomplet a été déplacé vers `C:\Users\gener\enel-session-archives\session-20270101-104733`, hors du dépôt, après vérification qu'aucun navigateur ne l'utilisait. Il est conservé pour inspection.

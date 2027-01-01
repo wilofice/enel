@@ -2,7 +2,7 @@ const path = require('path');
 const fs = require('fs');
 const readline = require('readline/promises');
 
-const terminalEvents = new Set(['start', 'qr_available', 'authenticated', 'ready', 'send_attempted', 'send_returned', 'send_failed', 'auth_failure', 'init_failure', 'disconnected', 'cancelled']);
+const terminalEvents = new Set(['start', 'qr_available', 'authenticated', 'ready', 'send_attempted', 'send_returned', 'server_acknowledged', 'send_failed', 'auth_failure', 'init_failure', 'disconnected', 'cancelled']);
 function terminalLogRecord(event) {
   return terminalEvents.has(event) ? { event } : null;
 }
@@ -26,9 +26,34 @@ async function sendOnce(client, number, message) {
   if (typeof message !== 'string' || !message.trim()) throw new Error('Message vide');
   const recipient = await client.getNumberId(digits);
   if (!recipient || !recipient._serialized) throw new Error('Numéro WhatsApp introuvable');
-  const result = await client.sendMessage(recipient._serialized, message);
+  const result = await client.sendMessage(recipient._serialized, message, { waitUntilMsgSent: true });
   if (!result) throw new Error('Aucun résultat de WhatsApp ; envoi incertain');
   return result;
+}
+
+function waitForServerAck(client, sent, timeoutMs = 20000) {
+  if (sent.ack >= 1) return Promise.resolve(sent.ack);
+  if (sent.ack === -1) return Promise.reject(new Error('WhatsApp signale un échec d’envoi'));
+  const id = sent.id?._serialized;
+  if (!id) return Promise.reject(new Error('Identifiant absent ; envoi incertain'));
+  return new Promise((resolve, reject) => {
+    function finish(err, ack) {
+      clearTimeout(timer);
+      client.removeListener('message_ack', onAck);
+      if (err) reject(err); else resolve(ack);
+    }
+    function onAck(msg, ack) {
+      if (msg.id?._serialized !== id) return;
+      if (ack >= 1) finish(null, ack);
+      else if (ack === -1) finish(new Error('WhatsApp signale un échec d’envoi'));
+    }
+    const timer = setTimeout(() => finish(new Error('Accusé serveur absent ; envoi incertain, vérifie WhatsApp avant de réessayer')), timeoutMs);
+    client.on('message_ack', onAck);
+    // Read only this newly sent message, covering an ACK received just before the listener.
+    if (typeof sent.reload === 'function') {
+      sent.reload().then(updated => { if (updated) onAck(updated, updated.ack); }).catch(() => {});
+    }
+  });
 }
 
 function createAutoSender(client, number, message) {
@@ -82,9 +107,12 @@ async function main() {
       if (automatic) {
         console.log('Envoi du message de test demandé.');
         logTerminalEvent('send_attempted');
-        await autoSend();
+        const sent = await autoSend();
         logTerminalEvent('send_returned');
-        console.log('Demande d’envoi acceptée localement. Réception non confirmée : vérifie WhatsApp.');
+        console.log('En attente de l’accusé du serveur WhatsApp…');
+        await waitForServerAck(client, sent);
+        logTerminalEvent('server_acknowledged');
+        console.log('Le serveur WhatsApp a confirmé l’envoi. La réception par le destinataire reste à vérifier.');
         return;
       }
       const number = await input.question('Numéro international (+...) : ');
@@ -94,9 +122,12 @@ async function main() {
       const confirm = await input.question('Envoyer ce message à ce numéro ? Tape ENVOYER : ');
       if (confirm !== 'ENVOYER') { logTerminalEvent('cancelled'); console.log('Envoi annulé.'); return; }
       logTerminalEvent('send_attempted');
-      await sendOnce(client, number, message);
+      const sent = await sendOnce(client, number, message);
       logTerminalEvent('send_returned');
-      console.log('Demande d’envoi acceptée localement. Réception non confirmée : vérifie WhatsApp.');
+      console.log('En attente de l’accusé du serveur WhatsApp…');
+      await waitForServerAck(client, sent);
+      logTerminalEvent('server_acknowledged');
+      console.log('Le serveur WhatsApp a confirmé l’envoi. La réception par le destinataire reste à vérifier.');
     } catch (err) {
       logTerminalEvent('send_failed');
       console.error('Échec du test :', err.message);
@@ -111,4 +142,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(() => { console.error('Démarrage impossible : vérifie le numéro.'); process.exitCode = 1; });
-module.exports = { validateRecipient, sendOnce, createAutoSender, terminalLogRecord };
+module.exports = { validateRecipient, sendOnce, createAutoSender, terminalLogRecord, waitForServerAck };
