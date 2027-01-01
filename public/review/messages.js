@@ -51,6 +51,8 @@
     pageNumber: 1,
     openDraftIds: new Set(),
     openRevisionId: null,
+    openExcludeId: null,
+    lastExcluded: null,
     saveTimers: new Map(),
     toastTimer: null
   };
@@ -281,6 +283,21 @@
     els.listCountBadge.textContent = `${slice.length} affichés / ${list.length}`;
 
     els.contactList.replaceChildren();
+
+    if (state.lastExcluded) {
+      const undoBanner = document.createElement('div');
+      undoBanner.className = 'undo-banner';
+      const txt = document.createElement('span');
+      txt.textContent = `« ${state.lastExcluded.displayName} » retiré de l’envoi (${state.lastExcluded.reason}).`;
+      const undoBtn = document.createElement('button');
+      undoBtn.type = 'button';
+      undoBtn.className = 'btn btn-ghost btn-sm';
+      undoBtn.textContent = 'Annuler (remettre dans les approuvés)';
+      undoBtn.addEventListener('click', () => restoreExcluded(state.lastExcluded));
+      undoBanner.append(txt, undoBtn);
+      els.contactList.appendChild(undoBanner);
+    }
+
     if (slice.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'empty-state';
@@ -336,7 +353,50 @@
 
     meta.append(phoneSpan, dateSpan);
 
-    card.append(header, meta);
+    const quickExcludeBar = document.createElement('div');
+    quickExcludeBar.className = 'step2-exclude-row';
+
+    const contactedTodayBtn = document.createElement('button');
+    contactedTodayBtn.type = 'button';
+    contactedTodayBtn.className = 'btn btn-exclude btn-sm';
+    contactedTodayBtn.textContent = 'Exclure · M’a déjà écrit aujourd’hui';
+    contactedTodayBtn.addEventListener('click', () => {
+      excludeFromStep2(item, 'M’a déjà écrit aujourd’hui');
+    });
+
+    const otherExcludeBtn = document.createElement('button');
+    otherExcludeBtn.type = 'button';
+    otherExcludeBtn.className = 'btn btn-ghost btn-sm';
+    otherExcludeBtn.textContent = 'Exclure (autre motif)';
+    otherExcludeBtn.addEventListener('click', () => {
+      state.openExcludeId = state.openExcludeId === item.id ? null : item.id;
+      renderAll();
+    });
+
+    quickExcludeBar.append(contactedTodayBtn, otherExcludeBtn);
+    card.append(header, meta, quickExcludeBar);
+
+    if (state.openExcludeId === item.id) {
+      const exDrawer = document.createElement('div');
+      exDrawer.className = 'card-drawer';
+      const exForm = document.createElement('div');
+      exForm.className = 'inline-form';
+      const exInput = document.createElement('input');
+      exInput.type = 'text';
+      exInput.maxLength = 300;
+      exInput.placeholder = 'Motif d’exclusion (ex : vu en personne, déjà appelé...)';
+      const exConfirm = document.createElement('button');
+      exConfirm.type = 'button';
+      exConfirm.className = 'btn btn-exclude btn-sm';
+      exConfirm.textContent = 'Confirmer l’exclusion';
+      exConfirm.addEventListener('click', () => {
+        state.openExcludeId = null;
+        excludeFromStep2(item, exInput.value.trim() || 'Exclu à l’étape 2');
+      });
+      exForm.append(exInput, exConfirm);
+      exDrawer.appendChild(exForm);
+      card.appendChild(exDrawer);
+    }
 
     // 1. Relation chips
     const relBlock = document.createElement('div');
@@ -583,6 +643,40 @@
     }
 
     return box;
+  }
+
+  async function excludeFromStep2(item, reason) {
+    try {
+      clearTimeout(state.saveTimers.get(item.id));
+      await api(`/api/recipients/${item.id}/decision`, {
+        method: 'POST',
+        body: JSON.stringify({ decision: 'excluded', reason })
+      });
+      state.lastExcluded = {
+        id: item.id,
+        displayName: item.displayName || `Contact #${item.sourceOrder}`,
+        reason
+      };
+      state.openExcludeId = null;
+      await loadPersonalization();
+      showToast(`Exclu (${reason}) · enregistré dans SQLite`);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  async function restoreExcluded(entry) {
+    try {
+      await api(`/api/recipients/${entry.id}/decision`, {
+        method: 'POST',
+        body: JSON.stringify({ decision: 'approved', reason: null })
+      });
+      state.lastExcluded = null;
+      await loadPersonalization();
+      showToast(`« ${entry.displayName} » remis dans les contacts approuvés.`);
+    } catch (err) {
+      showToast(err.message);
+    }
   }
 
   async function saveBrief(item, patch, toastText, { silentRender = false } = {}) {

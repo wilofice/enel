@@ -325,6 +325,26 @@ describe('ENEL standalone Review UI', () => {
         body: JSON.stringify({ personalizationNotes: 'Mentionner aussi le projet commun.' })
       })).json();
       expect(reBrief.item.messageStatus).toBe('brief_ready');
+
+      // Excluding an approved contact directly from Step 2 ("M'a déjà écrit aujourd'hui") removes it cleanly & undo restores brief
+      const exRes = await (await fetch(`${root}/api/recipients/${targetId}/decision`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision: 'excluded', reason: "M'a déjà écrit aujourd'hui" })
+      })).json();
+      expect(exRes.ok).toBe(true);
+      expect(exRes.item.reviewStatus).toBe('excluded');
+      const persAfterEx = await (await fetch(`${root}/api/personalization`)).json();
+      expect(persAfterEx.counts.totalApproved).toBe(1);
+
+      // Undo restores contact with its personalization notes intact
+      await fetch(`${root}/api/recipients/${targetId}/decision`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision: 'approved', reason: null })
+      });
+      const persRestored = await (await fetch(`${root}/api/personalization`)).json();
+      expect(persRestored.counts.totalApproved).toBe(2);
+      const restoredItem = persRestored.items.find(i => i.id === targetId);
+      expect(restoredItem.personalizationNotes).toBe('Mentionner aussi le projet commun.');
     } finally {
       if (server) server.close();
       pool.closeSync();

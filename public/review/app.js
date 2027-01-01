@@ -1,5 +1,6 @@
 (() => {
   const EXCLUSION_REASONS = [
+    'M’a déjà écrit aujourd’hui',
     'Déjà vu en personne',
     'Pro / client',
     'Plus en contact',
