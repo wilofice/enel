@@ -220,3 +220,4 @@ function createClient() {
 
 module.exports = initWhatsApp;
 module.exports.browserExecutable = browserExecutable;
+module.exports.isRealContactMessage = isRealContactMessage;
