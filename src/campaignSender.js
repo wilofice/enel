@@ -178,38 +178,151 @@ async function runAuthorizedBulkSend({
   const recovery = recoverInterruptedAttempts(dbPool, { actor: 'campaign_sender' });
   const queue = listReadyToSend(dbPool, campaignId);
   const results = [];
+  let disconnected = false;
+  const onDisconnected = () => { disconnected = true; };
+  if (typeof client.on === 'function') {
+    client.on('disconnected', onDisconnected);
+  }
 
-  for (let i = 0; i < queue.length; i++) {
-    const rec = queue[i];
-    const outcome = await sendSingleApprovedRecipient({
-      client,
-      dbPool,
-      campaignId,
-      recipientId: rec.id,
-      mediaDir,
-      loadMedia,
-      ackTimeoutMs
-    });
-    results.push(outcome);
-    if (typeof onProgress === 'function') {
-      onProgress({ index: i + 1, total: queue.length, outcome });
+  try {
+    for (let i = 0; i < queue.length; i++) {
+      if (disconnected) break;
+      const rec = queue[i];
+      const outcome = await sendSingleApprovedRecipient({
+        client,
+        dbPool,
+        campaignId,
+        recipientId: rec.id,
+        mediaDir,
+        loadMedia,
+        ackTimeoutMs
+      });
+      results.push(outcome);
+      if (typeof onProgress === 'function') {
+        onProgress({ index: i + 1, total: queue.length, outcome });
+      }
+      if (i < queue.length - 1 && maxDelayMs > 0 && !disconnected) {
+        const span = Math.max(0, maxDelayMs - minDelayMs);
+        const waitMs = minDelayMs + Math.floor(Math.random() * (span + 1));
+        if (waitMs > 0) await sleepFn(waitMs);
+      }
     }
-    if (i < queue.length - 1 && maxDelayMs > 0) {
-      const span = Math.max(0, maxDelayMs - minDelayMs);
-      const waitMs = minDelayMs + Math.floor(Math.random() * (span + 1));
-      if (waitMs > 0) await sleepFn(waitMs);
+  } finally {
+    if (typeof client.removeListener === 'function') {
+      client.removeListener('disconnected', onDisconnected);
     }
   }
 
   return {
     campaignId,
     recovery,
+    stoppedEarlyDisconnected: disconnected,
+    totalQueued: queue.length,
     attempted: results.length,
     acknowledged: results.filter(r => r.status === 'server_acknowledged' || r.status === 'delivered').length,
     uncertain: results.filter(r => r.status === 'uncertain').length,
     failed: results.filter(r => r.status === 'failed').length,
     results
   };
+}
+
+async function runCli() {
+  if (!process.argv.includes('--execute-authorized-send')) {
+    throw new Error('Flag --execute-authorized-send requis pour déclencher un envoi réel autorisé.');
+  }
+  const campaignId = 'new-year-2027';
+  const { pool } = require('./db');
+  const setupDb = require('./setupDb');
+  const { setCampaignSendAuthorization, setBatchSendAuthorization } = require('./campaignStore');
+  const { Client, LocalAuth } = require('whatsapp-web.js');
+  const { clientOptions, createPreservingAuth } = require('./sendUi');
+  const { acquireLock } = require('./lock');
+
+  await setupDb(pool);
+  const queue = listReadyToSend(pool, campaignId);
+  if (queue.length === 0) {
+    console.log(JSON.stringify({ message: 'No validated unsent recipients to send.', attempted: 0 }));
+    await pool.end();
+    return;
+  }
+
+  const batchNums = [...new Set(queue.map(r => r.batchnumber))].sort((a, b) => a - b);
+  acquireLock();
+
+  const client = new Client({
+    ...clientOptions(),
+    authStrategy: createPreservingAuth(LocalAuth, { dataPath: path.resolve(__dirname, '..', '.wwebjs_auth') })
+  });
+
+  try {
+    const ready = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timeout connexion WhatsApp (90s)')), 90000);
+      const done = (err) => { clearTimeout(timer); if (err) reject(err); else resolve(); };
+      client.once('ready', () => done());
+      client.once('auth_failure', () => done(new Error('Authentification WhatsApp échouée')));
+      client.once('qr', () => done(new Error('Authentification QR requise ; aucun envoi effectué')));
+      client.initialize().catch(done);
+    });
+    await ready;
+    console.log(`WhatsApp ready. Starting authorized send for ${queue.length} validated message(s)...`);
+
+    setCampaignSendAuthorization(pool, campaignId, true, { actor: 'operator_confirmed_go' });
+    for (const batchNumber of batchNums) {
+      setBatchSendAuthorization(pool, {
+        campaignId,
+        cohort: 'named_first',
+        batchNumber,
+        authorized: true,
+        actor: 'operator_confirmed_go'
+      });
+    }
+
+    const report = await runAuthorizedBulkSend({
+      client,
+      dbPool: pool,
+      campaignId,
+      ackTimeoutMs: 30000,
+      minDelayMs: 3500,
+      maxDelayMs: 6500,
+      onProgress: ({ index, total, outcome }) => {
+        console.log(JSON.stringify({
+          progress: `${index}/${total}`,
+          recipientId: outcome.recipientId,
+          attemptId: outcome.attemptId,
+          status: outcome.status,
+          ackCode: outcome.ackCode ?? null,
+          withMedia: Boolean(outcome.withMedia)
+        }));
+      }
+    });
+
+    console.log('BULK_SEND_REPORT:', JSON.stringify(report, null, 2));
+  } finally {
+    // Always re-lock campaign and batches after run so no accidental resend can occur
+    try {
+      for (const batchNumber of batchNums) {
+        setBatchSendAuthorization(pool, {
+          campaignId,
+          cohort: 'named_first',
+          batchNumber,
+          authorized: false,
+          actor: 'auto_relock_after_send'
+        });
+      }
+      setCampaignSendAuthorization(pool, campaignId, false, { actor: 'auto_relock_after_send' });
+    } catch (_) {
+      // ignore relock errors if DB closed
+    }
+    await client.destroy().catch(() => {});
+    await pool.end().catch(() => {});
+  }
+}
+
+if (require.main === module) {
+  runCli().catch((err) => {
+    console.error('Authorized bulk send aborted:', err.message);
+    process.exitCode = 1;
+  });
 }
 
 module.exports = {
