@@ -5,6 +5,7 @@ const mime = require('mime');
 const { pool } = require('./db');
 const config = require('./config');
 const { sanitizeContactName, SQL_NAME_PREFERENCE, SQL_NAME_PREFERENCE_SQLITE } = require('./contactName');
+const { resolveCanonicalContactId, linkIncomingReplyToCampaign } = require('./campaignStore');
 
 function normalizeContactNumber(chatId) {
   if (!chatId) return null;
@@ -19,9 +20,24 @@ function normalizeContactNumber(chatId) {
 async function storeMessage(msg) {
   if (!msg || !msg.id) return;
   const id = msg.id._serialized || msg.id;
-  const chatId = msg.fromMe ? msg.to : msg.from;
+  const rawChatId = msg.fromMe ? msg.to : msg.from;
   const timestamp = msg.timestamp;
   const body = msg.body;
+  const isLiveSqlite = pool.driver === 'sqlite' && typeof pool.querySync === 'function' && pool.query === pool._nativeQuery;
+
+  let chatId = rawChatId;
+  if (isLiveSqlite && rawChatId) {
+    try {
+      const resolved = resolveCanonicalContactId(pool, {
+        chatId: rawChatId,
+        phoneE164: rawChatId.endsWith('@c.us') ? `+${rawChatId.split('@')[0]}` : null
+      });
+      if (resolved) chatId = resolved;
+    } catch (_) {
+      // Keep rawChatId if alias table unavailable
+    }
+  }
+
   const contactNumber = normalizeContactNumber(chatId);
   const lastSentAt = msg.fromMe ? timestamp : null;
   const senderId = msg.fromMe ? msg.from : (msg.author || msg.from);
@@ -59,6 +75,18 @@ async function storeMessage(msg) {
        ON CONFLICT (id) DO NOTHING`,
       [id, chatId, msg.fromMe, timestamp, body, senderId, messageType, quotedMessageId]
     );
+    if (isLiveSqlite && !msg.fromMe) {
+      try {
+        linkIncomingReplyToCampaign(pool, {
+          incomingMessageId: id,
+          chatId,
+          quotedMessageId,
+          timestamp
+        });
+      } catch (_) {
+        // Non-fatal: message is already safely persisted in Messages
+      }
+    }
   } catch (err) {
     console.error('Failed to store message');
     throw err;

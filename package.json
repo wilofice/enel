@@ -6,6 +6,7 @@
   "scripts": {
     "test": "jest",
     "start": "node src/index.js",
+    "listen": "node src/listener.js",
     "send-test:ui": "node src/sendUi.js",
     "review:ui": "node src/reviewUi.js",
     "storage:setup": "node src/setupDb.js",

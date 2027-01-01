@@ -6,6 +6,7 @@ const config = require('./config');
 const { logMessageDetails } = require('./messageLogger');
 const PluginManager = require('./pluginManager');
 const connectionStatus = require('./connectionStatus');
+const { createPreservingAuth } = require('./sendUi');
 
 // logMessageDetails is provided by messageLogger.js
 
@@ -202,19 +203,24 @@ function initWhatsApp() {
 }
 
 function createClient() {
-    return new Client({
-      authStrategy: new LocalAuth({ dataPath: authDir }),
-      puppeteer: {
-        executablePath: browserExecutable(),
-        args: [
-          '--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage',
-          '--disable-accelerated-2d-canvas', '--no-first-run', '--no-zygote', '--disable-gpu'
-        ],
-        headless: true
-      },
-      webVersion,
-      webVersionCache: { type: 'remote', remotePath: webVersionRemotePath, strict: strictWebCache }
-    });
+  const options = {
+    authTimeoutMs: 60000,
+    authStrategy: createPreservingAuth(LocalAuth, { dataPath: authDir }),
+    puppeteer: {
+      executablePath: browserExecutable(),
+      timeout: 60000,
+      args: [
+        '--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage',
+        '--disable-accelerated-2d-canvas', '--no-first-run', '--no-zygote', '--disable-gpu'
+      ],
+      headless: true
+    }
+  };
+  if (process.env.ENEL_USE_REMOTE_WEB_CACHE === 'true') {
+    options.webVersion = webVersion;
+    options.webVersionCache = { type: 'remote', remotePath: webVersionRemotePath, strict: strictWebCache };
+  }
+  return new Client(options);
 }
 
 

@@ -240,6 +240,7 @@ function createSqlitePool(filePath) {
     driver: 'sqlite',
     filePath,
     query,
+    _nativeQuery: query,
     querySync,
     execSync,
     transactionSync,
