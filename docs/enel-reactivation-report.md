@@ -4,6 +4,8 @@
 
 Branche `fix/enel-reactivation`, PR #36. Le dépôt local initial était vide ; la branche distante a été clonée sans divergence. Node 26.15.0, npm 11.21.3 et Git 2.56.1 sont présents. Aucun fichier `.env`, aucune session `.wwebjs_auth`, aucune donnée `data`, aucun service PostgreSQL ni tâche ENEL n'ont été trouvés sur cette machine. `node src/setupDb.js` échoue faute de connexion PostgreSQL. Aucune migration n'a donc été appliquée et aucun service ENEL n'a été activé.
 
+`npm audit --omit=dev` signale 28 vulnérabilités dans les dépendances de production, dont une critique. Leur exploitabilité dans ENEL n'a pas été établie. Aucune mise à jour massive ou incompatible n'a été appliquée pendant cette réactivation ; le service doit rester local ou sur un réseau privé authentifié, et les dépendances doivent être revues avant toute exposition plus large.
+
 ## Comportement livré dans la branche
 
 Le mode collecte est actif par défaut. Il prime sur `config.json` pour désactiver réponses automatiques, plugins, vectorisation, transcription et import historique bloquant. Les appels programmatiques d'envoi et les routes d'écriture du dashboard sont refusés. Les messages entrants, sortants, courts et de groupe sont enregistrés avec leur identifiant WhatsApp unique ; les statuts et newsletters sont exclus. Un échec de stockage est retenté deux fois en mémoire et les 20 derniers messages de chaque conversation sont réconciliés à chaque connexion. Cette fenêtre ne garantit pas la récupération d'une panne longue dans une conversation très active.
