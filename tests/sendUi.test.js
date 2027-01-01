@@ -1,5 +1,12 @@
 const { createApp } = require('../src/sendUi');
 
+test('preserves the auth directory when WhatsApp logs out', async () => {
+  const { createPreservingAuth } = require('../src/sendUi');
+  class Auth { async logout() { throw new Error('would delete the session'); } }
+  const strategy = createPreservingAuth(Auth, { dataPath: 'unused' });
+  await expect(strategy.logout()).resolves.toBeUndefined();
+});
+
 test('sanitizes initialization errors without exposing sensitive text', () => {
   const { safeInitError, clientOptions } = require('../src/sendUi');
   expect(safeInitError({ name: 'TimeoutError', message: 'Waiting failed: 60000ms exceeded' })).toEqual({ name: 'TimeoutError', message: 'Waiting failed: 60000ms exceeded' });

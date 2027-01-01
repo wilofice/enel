@@ -20,6 +20,15 @@ function clientOptions() {
   };
 }
 
+function createPreservingAuth(LocalAuth, options) {
+  class PreservingAuth extends LocalAuth {
+    async logout() {
+      console.warn('Session WhatsApp déconnectée ; profil conservé.');
+    }
+  }
+  return new PreservingAuth(options);
+}
+
 function createApp({ client, token, getStatus }) {
   const app = express();
   let sending = false;
@@ -59,7 +68,7 @@ async function main() {
   const { Client, LocalAuth } = require('whatsapp-web.js');
   const { acquireLock } = require('./lock');
   acquireLock();
-  const client = new Client({ ...clientOptions(), authStrategy: new LocalAuth({ dataPath: path.resolve(__dirname, '..', '.wwebjs_auth') }) });
+  const client = new Client({ ...clientOptions(), authStrategy: createPreservingAuth(LocalAuth, { dataPath: path.resolve(__dirname, '..', '.wwebjs_auth') }) });
   const token = crypto.randomBytes(24).toString('hex');
   const status = { state: 'STARTING', qr: null };
   client.on('qr', qr => { status.state = 'WAITING_QR'; status.qr = qr; });
@@ -90,4 +99,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(() => { console.error('Démarrage impossible.'); process.exitCode = 1; });
-module.exports = { createApp, safeInitError, clientOptions };
+module.exports = { createApp, safeInitError, clientOptions, createPreservingAuth };
