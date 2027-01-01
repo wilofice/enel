@@ -53,3 +53,19 @@ test('message search uses parameters and hides database errors', async () => {
     expect(await failure.text()).not.toContain('private database detail');
   } finally { server.close(); errorLog.mockRestore(); }
 });
+
+test('missing audio file metadata returns 404', async () => {
+  const { createApi } = require('../src/api');
+  const app = express();
+  app.use('/api/v1', createApi({
+    pool: { query: async () => ({ rows: [{ filepath: null, mimetype: 'audio/ogg' }] }) },
+    connectionStatus: { get: () => ({ state: 'READY' }) }
+  }));
+  const server = app.listen(0, '127.0.0.1');
+  const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    await new Promise(resolve => server.once('listening', resolve));
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/v1/audio/x/file`);
+    expect(response.status).toBe(404);
+  } finally { server.close(); errorLog.mockRestore(); }
+});

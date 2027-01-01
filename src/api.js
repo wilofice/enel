@@ -155,6 +155,7 @@ function createApi({ pool, connectionStatus, mediaRoot }) {
        WHERE m.id=$1 AND a.status='saved' AND a.mimeType LIKE 'audio/%'
        ORDER BY a.id DESC LIMIT 1`, [req.params.id]);
     if (!result.rows.length) return res.status(404).json({ error: 'Audio not found' });
+    if (!result.rows[0].filepath) return res.status(404).json({ error: 'Audio not found' });
     const file = path.resolve(result.rows[0].filepath);
     if (!file.startsWith(root + path.sep) || !fs.existsSync(file)) return res.status(404).json({ error: 'Audio not found' });
     res.type(result.rows[0].mimetype || 'application/octet-stream');
