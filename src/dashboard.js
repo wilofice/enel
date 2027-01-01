@@ -7,8 +7,14 @@ const basicAuth = require('express-basic-auth');
 const csurf = require('csurf');
 const cookieParser = require('cookie-parser');
 const config = require('./config');
+const { createApi } = require('./api');
+const connectionStatus = require('./connectionStatus');
 
 function startDashboard(client) {
+  const host = process.env.ENEL_BIND_HOST || '127.0.0.1';
+  if (host !== '127.0.0.1' && host !== '::1' && !(config.dashboardUser && config.dashboardPass)) {
+    throw new Error('Dashboard credentials required for non-local binding');
+  }
   const app = express();
   const server = http.createServer(app);
   const io = new Server(server);
@@ -17,6 +23,8 @@ function startDashboard(client) {
     users[config.dashboardUser] = config.dashboardPass;
     app.use(basicAuth({ users, challenge: true }));
   }
+  app.use('/api/v1', createApi({ pool, connectionStatus,
+    mediaRoot: path.resolve(__dirname, '..', config.baseFolder) }));
   app.use(cookieParser());
   app.use(express.json());
   if (config.collectionMode) {
@@ -170,7 +178,12 @@ function startDashboard(client) {
   });
 
   const port = config.dashboardPort || 3000;
-  server.listen(port, () => console.log(`Dashboard running on http://localhost:${port}`));
+  server.on('error', () => {
+    console.error('Dashboard listener failed');
+    process.exitCode = 1;
+  });
+  server.listen(port, host, () => console.log(`Dashboard running on http://${host}:${port}`));
+  return server;
 }
 
 if (require.main === module) {

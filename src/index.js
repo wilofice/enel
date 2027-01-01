@@ -29,12 +29,12 @@ async function start() {
     baseFolder: config.baseFolder,
     databaseUrl: config.databaseUrl ? 'present' : 'missing'
   });
+  if (config.collectionMode) startDashboard(null);
   await db.waitForDb();
   await setupDb();
   if (process.env.ENEL_RESET_WHATSAPP_SESSION === 'true') {
     await clearWhatsAppSession();
   }
-  startDashboard(null);
   const client = await initWhatsApp();
   if (!config.skipFetchHistory) {
     await maybeFetchHistory(client);
@@ -45,6 +45,7 @@ async function start() {
   if (await shouldRefresh()) {
     await refreshContacts(client);
   }
+  if (!config.collectionMode) startDashboard(client);
   console.log('ENEL collection service initialized');
 }
 
