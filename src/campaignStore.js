@@ -739,7 +739,7 @@ function listApprovedForPersonalization(dbPool, campaignId = 'new-year-2027', {
     `SELECT r.id, r.queueOrder, r.batchNumber, r.positionInBatch, r.sourceOrder,
             r.cohort, r.contactId, r.sourceChatId, r.displayNameSnapshot,
             r.resolvedPhoneE164, r.lastOutgoing2026At, r.reviewStatus, r.reviewReason,
-            r.reviewedAt, r.customMessage, r.sendState,
+            r.reviewedAt, r.customMessage, r.sendState, r.attachMedia,
             r.relationCategory, r.tonePreference, r.personalizationNotes,
             r.draftMessage, r.draftUpdatedAt, r.draftAuthor,
             r.messageStatus, r.messageFeedback, r.messageApprovedAt, r.messageApprovedBy
@@ -1050,6 +1050,104 @@ function decideRecipientMessage(dbPool, {
     }
 
     throw new Error(`Invalid message decision action: ${action}`);
+  });
+}
+
+function getCampaignMediaConfig(dbPool, campaignId = 'new-year-2027') {
+  const res = dbPool.querySync('SELECT defaultMediaFile FROM Campaigns WHERE id = $1', [campaignId]);
+  return { defaultMediaFile: res.rowCount > 0 ? (res.rows[0].defaultmediafile || null) : null };
+}
+
+function setCampaignDefaultMedia(dbPool, campaignId, filename, { applyToAllApproved = false, actor = 'operator' } = {}) {
+  const clean = filename ? String(filename).trim() : null;
+  if (clean && !/^[a-zA-Z0-9._-]+\.(?:jpg|jpeg|png|webp)$/i.test(clean)) {
+    throw new Error('Invalid media filename');
+  }
+  const now = new Date().toISOString();
+  return dbPool.transactionSync(() => {
+    const res = dbPool.querySync(
+      'UPDATE Campaigns SET defaultMediaFile = $2, updatedAt = $3 WHERE id = $1',
+      [campaignId, clean, now]
+    );
+    if (res.rowCount === 0) throw new Error(`Campaign ${campaignId} not found`);
+    if (applyToAllApproved) {
+      dbPool.querySync(
+        `UPDATE CampaignRecipients
+            SET attachMedia = $2, updatedAt = $3
+          WHERE campaignId = $1
+            AND reviewStatus = 'approved'
+            AND sendState = 'not_started'`,
+        [campaignId, clean ? 1 : 0, now]
+      );
+    }
+    recordAuditEvent(dbPool, {
+      category: 'campaign',
+      event: 'campaign_default_media_updated',
+      entityType: 'campaign',
+      entityId: campaignId,
+      actor,
+      metadata: { hasMedia: Boolean(clean), applyToAllApproved: Boolean(applyToAllApproved) }
+    });
+    return { campaignId, defaultMediaFile: clean };
+  });
+}
+
+function setRecipientAttachMedia(dbPool, { campaignId, recipientId, attachMedia, actor = 'operator' }) {
+  const flag = attachMedia ? 1 : 0;
+  const now = new Date().toISOString();
+  return dbPool.transactionSync(() => {
+    const rec = dbPool.querySync(
+      'SELECT id, reviewStatus, sendState FROM CampaignRecipients WHERE id = $1 AND campaignId = $2',
+      [recipientId, campaignId]
+    ).rows[0];
+    if (!rec) throw new Error(`Campaign recipient ${recipientId} not found`);
+    if (['prepared', 'in_progress', 'server_acknowledged', 'delivered', 'uncertain'].includes(rec.sendstate)) {
+      throw new Error(`Cannot toggle media while sendState is ${rec.sendstate}`);
+    }
+    dbPool.querySync(
+      'UPDATE CampaignRecipients SET attachMedia = $2, updatedAt = $3 WHERE id = $1',
+      [recipientId, flag, now]
+    );
+    recordAuditEvent(dbPool, {
+      category: 'personalization',
+      event: 'recipient_media_toggled',
+      entityType: 'campaign_recipient',
+      entityId: String(recipientId),
+      actor,
+      metadata: { campaignId, attachMedia: Boolean(flag) }
+    });
+    return { recipientId, attachMedia: Boolean(flag) };
+  });
+}
+
+function bulkApproveDraftedMessages(dbPool, campaignId = 'new-year-2027', { actor = 'operator' } = {}) {
+  const now = new Date().toISOString();
+  return dbPool.transactionSync(() => {
+    const res = dbPool.querySync(
+      `UPDATE CampaignRecipients
+          SET customMessage = draftMessage,
+              messageStatus = 'message_approved',
+              messageFeedback = NULL,
+              messageApprovedAt = $2,
+              messageApprovedBy = $3,
+              updatedAt = $2
+        WHERE campaignId = $1
+          AND reviewStatus = 'approved'
+          AND messageStatus = 'draft_ready'
+          AND draftMessage IS NOT NULL
+          AND trim(draftMessage) <> ''
+          AND sendState = 'not_started'`,
+      [campaignId, now, actor]
+    );
+    recordAuditEvent(dbPool, {
+      category: 'personalization',
+      event: 'bulk_drafts_approved',
+      entityType: 'campaign',
+      entityId: campaignId,
+      actor,
+      metadata: { approvedCount: res.rowCount }
+    });
+    return { campaignId, approvedCount: res.rowCount };
   });
 }
 
@@ -1778,6 +1876,10 @@ module.exports = {
   saveRecipientBrief,
   saveRecipientDraft,
   decideRecipientMessage,
+  getCampaignMediaConfig,
+  setCampaignDefaultMedia,
+  setRecipientAttachMedia,
+  bulkApproveDraftedMessages,
   recordRecipientDecision,
   getResumeCursor,
   setCampaignSendAuthorization,

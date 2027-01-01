@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ENEL — Étape 3 : Validation rapide des messages</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <h1>ENEL · Campagne 2027</h1>
+        <span class="safety-pill">Hors WhatsApp · Envoi verrouillé</span>
+      </div>
+      <nav class="step-nav" aria-label="Étapes de préparation">
+        <a class="step-link" href="/">1. Sélection</a>
+        <a class="step-link" href="/messages.html">2. Consignes</a>
+        <a class="step-link active" href="/validate.html" id="step3NavLink">3. Validation</a>
+      </nav>
+      <div class="topbar-actions" id="topbarActions">
+        <button type="button" class="btn btn-ghost btn-sm" id="refreshBtn">Actualiser</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="backupBtn">Sauvegarder</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container hidden" id="unlockView">
+    <section class="panel unlock-panel">
+      <h2>Accès mobile privé (Wi-Fi maison)</h2>
+      <p class="muted">Saisis le code d'accès local affiché sur le PC pour valider tes messages.</p>
+      <form id="unlockForm" class="unlock-form">
+        <input type="text" id="unlockCodeInput" autocomplete="one-time-code" autocapitalize="characters" placeholder="Ex : XXXX-XXXX" required>
+        <button type="submit" class="btn btn-primary btn-lg">Déverrouiller cet appareil</button>
+      </form>
+      <p class="unlock-error hidden" id="unlockError"></p>
+    </section>
+  </main>
+
+  <main class="container hidden" id="appView">
+    <section class="panel overview-panel">
+      <div class="overview-top">
+        <div>
+          <h2 class="section-title">Étape 3 — Validation rapide avant envoi en bloc</h2>
+          <p class="muted" id="summaryHint">Chargement...</p>
+        </div>
+        <div class="kpi-row">
+          <div class="kpi kpi-draft"><span class="kpi-val" id="kpiToValidate">0</span><span class="kpi-lbl">À valider</span></div>
+          <div class="kpi kpi-approved"><span class="kpi-val" id="kpiValidated">0</span><span class="kpi-lbl">Validés</span></div>
+          <div class="kpi kpi-deferred"><span class="kpi-val" id="kpiRevision">0</span><span class="kpi-lbl">À retoucher</span></div>
+          <div class="kpi"><span class="kpi-val" id="kpiTotalDrafted">0</span><span class="kpi-lbl">Total prêts</span></div>
+        </div>
+      </div>
+
+      <div class="progress-wrap">
+        <div class="progress-track">
+          <div class="progress-fill progress-approved" id="barValidated"></div>
+          <div class="progress-fill progress-draft" id="barPending"></div>
+          <div class="progress-fill progress-deferred" id="barRevision"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel media-panel">
+      <div class="brief-head">
+        <div>
+          <h2 class="section-title">Carte « Bonne année 2027 » (optionnelle)</h2>
+          <p class="muted">Choisis si tu veux joindre une carte simple avec tes messages (tu peux aussi activer/désactiver contact par contact).</p>
+        </div>
+      </div>
+      <div class="media-grid" id="mediaGrid"></div>
+    </section>
+
+    <section class="panel completion-banner hidden" id="readyBanner">
+      <div class="completion-body">
+        <div>
+          <h2 id="readyBannerTitle">Tous les messages sont validés !</h2>
+          <p class="muted" id="readyBannerText">Tes messages personnalisés sont prêts dans SQLite. Dis-moi « go envoi » sur Polia dès que tu veux lancer l'envoi en bloc sécurisé avant minuit.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="toolbar">
+      <div class="toolbar-left">
+        <div class="filter-pills" id="filterPills">
+          <button type="button" class="pill active" data-filter="draft_ready">À valider</button>
+          <button type="button" class="pill" data-filter="message_approved">Validés</button>
+          <button type="button" class="pill" data-filter="revision_requested">À retoucher</button>
+          <button type="button" class="pill" data-filter="all">Tous</button>
+        </div>
+      </div>
+      <div class="toolbar-right">
+        <button type="button" class="btn btn-approve btn-sm hidden" id="bulkApproveBtn">Tout valider les restants</button>
+      </div>
+    </section>
+
+    <section class="contact-list" id="validateList" aria-live="polite"></section>
+  </main>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/validate.js"></script>
+</body>
+</html>

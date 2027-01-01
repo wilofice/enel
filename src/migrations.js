@@ -312,6 +312,14 @@ const SQLITE_MIGRATIONS = [
       `CREATE INDEX IF NOT EXISTS campaign_recipients_msg_status_idx
          ON CampaignRecipients(campaignId, reviewStatus, messageStatus, queueOrder)`
     ]
+  },
+  {
+    version: 4,
+    name: '004_campaign_media_attachment',
+    statements: [
+      `ALTER TABLE Campaigns ADD COLUMN defaultMediaFile TEXT`,
+      `ALTER TABLE CampaignRecipients ADD COLUMN attachMedia INTEGER NOT NULL DEFAULT 0`
+    ]
   }
 ];
 

@@ -116,7 +116,7 @@ describe('ENEL durable SQLite storage', () => {
 
       const first = await setupDb(pool);
       expect(first.driver).toBe('sqlite');
-      expect(first.appliedNow).toEqual([1, 2, 3]);
+      expect(first.appliedNow).toEqual([1, 2, 3, 4]);
 
       const second = await setupDb(pool);
       expect(second.appliedNow).toEqual([]);

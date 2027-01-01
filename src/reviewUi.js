@@ -17,6 +17,10 @@ const {
   saveRecipientBrief,
   saveRecipientDraft,
   decideRecipientMessage,
+  getCampaignMediaConfig,
+  setCampaignDefaultMedia,
+  setRecipientAttachMedia,
+  bulkApproveDraftedMessages,
   recordRecipientDecision,
   getResumeCursor
 } = require('./campaignStore');
@@ -187,7 +191,8 @@ function formatRecipientRow(row) {
     draftAuthor: row.draftauthor || null,
     messageStatus: row.messagestatus || 'needs_brief',
     messageFeedback: row.messagefeedback || '',
-    messageApprovedAt: row.messageapprovedat || null
+    messageApprovedAt: row.messageapprovedat || null,
+    attachMedia: Number(row.attachmedia || 0) === 1
   };
 }
 
@@ -195,6 +200,7 @@ function createReviewApp({
   dbPool = pool,
   campaignId = DEFAULT_CAMPAIGN_ID,
   backupDir = path.resolve(process.env.USERPROFILE || '.', 'enel-session-archives', 'db-backups'),
+  mediaDir = path.resolve(__dirname, '..', 'data', 'campaign-media'),
   allowLan = false,
   lanNoAuth = false,
   accessCredentialsPath = path.resolve(__dirname, '..', 'data', 'review-access.json'),
@@ -480,6 +486,7 @@ function createReviewApp({
       relationCategory,
       query
     });
+    const mediaConfig = getCampaignMediaConfig(dbPool, campaignId);
     res.json({
       standalone: true,
       whatsappProcessActive: false,
@@ -487,9 +494,94 @@ function createReviewApp({
       isLocalhost: isLoopbackIp(getClientIp(req)),
       lanEnabled: allowLan,
       defaultMessage: getCampaignDefaultMessage(dbPool, campaignId),
+      defaultMediaFile: mediaConfig.defaultMediaFile,
       counts,
       items: rows.map(formatRecipientRow)
     });
+  });
+
+  app.get('/api/media', (req, res) => {
+    const absMediaDir = path.resolve(mediaDir);
+    let files = [];
+    if (fs.existsSync(absMediaDir)) {
+      files = fs.readdirSync(absMediaDir)
+        .filter(f => /^[a-zA-Z0-9._-]+\.(?:jpg|jpeg|png|webp)$/i.test(f))
+        .sort()
+        .map(name => ({
+          name,
+          url: `/api/media/${encodeURIComponent(name)}`,
+          label: name.includes('chaleureux')
+            ? 'Carte 1 · Chaleureux (ivoire & doré)'
+            : (name.includes('sobre') ? 'Carte 2 · Sobre (bleu nuit & or)' : name)
+        }));
+    }
+    const { defaultMediaFile } = getCampaignMediaConfig(dbPool, campaignId);
+    res.json({ defaultMediaFile, files });
+  });
+
+  app.get('/api/media/:filename', (req, res) => {
+    const filename = String(req.params.filename || '');
+    if (!/^[a-zA-Z0-9._-]+\.(?:jpg|jpeg|png|webp)$/i.test(filename)) {
+      return res.status(400).json({ error: 'Fichier média invalide.' });
+    }
+    const absRoot = path.resolve(mediaDir);
+    const fullPath = path.resolve(absRoot, filename);
+    if (!fullPath.startsWith(absRoot + path.sep) || !fs.existsSync(fullPath)) {
+      return res.status(404).json({ error: 'Image introuvable.' });
+    }
+    res.sendFile(fullPath);
+  });
+
+  app.post('/api/campaign/media', (req, res) => {
+    const { defaultMediaFile, applyToAllApproved } = req.body || {};
+    const actor = isLoopbackIp(getClientIp(req)) ? 'operator_web_ui' : 'operator_mobile_lan';
+    if (defaultMediaFile) {
+      const absRoot = path.resolve(mediaDir);
+      const fullPath = path.resolve(absRoot, String(defaultMediaFile));
+      if (!fullPath.startsWith(absRoot + path.sep) || !fs.existsSync(fullPath)) {
+        return res.status(400).json({ error: 'Image sélectionnée introuvable.' });
+      }
+    }
+    try {
+      const result = setCampaignDefaultMedia(dbPool, campaignId, defaultMediaFile || null, {
+        applyToAllApproved: applyToAllApproved !== false,
+        actor
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/recipients/:id/attach-media', (req, res) => {
+    const recipientId = Number(req.params.id);
+    if (!Number.isInteger(recipientId) || recipientId < 1) {
+      return res.status(400).json({ error: 'Identifiant contact invalide.' });
+    }
+    const { attachMedia } = req.body || {};
+    const actor = isLoopbackIp(getClientIp(req)) ? 'operator_web_ui' : 'operator_mobile_lan';
+    try {
+      const result = setRecipientAttachMedia(dbPool, {
+        campaignId,
+        recipientId,
+        attachMedia: Boolean(attachMedia),
+        actor
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/validate/bulk-approve', (req, res) => {
+    const actor = isLoopbackIp(getClientIp(req)) ? 'operator_web_ui' : 'operator_mobile_lan';
+    try {
+      const result = bulkApproveDraftedMessages(dbPool, campaignId, { actor });
+      const updated = listApprovedForPersonalization(dbPool, campaignId);
+      res.json({ ok: true, ...result, counts: updated.counts });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
   });
 
   app.post('/api/recipients/:id/brief', (req, res) => {
