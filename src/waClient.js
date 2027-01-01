@@ -1,5 +1,6 @@
 const { Client, LocalAuth } = require('whatsapp-web.js');
 const path = require('path');
+const fs = require('fs');
 const qrcode = require('qrcode-terminal');
 const config = require('./config');
 const { logMessageDetails } = require('./messageLogger');
@@ -109,6 +110,11 @@ const strictWebCache =
   typeof config.webVersionCacheStrict === 'boolean' ? config.webVersionCacheStrict : false;
 
 const authDir = path.resolve(__dirname, '..', '.wwebjs_auth');
+function browserExecutable() {
+  if (process.env.ENEL_CHROME_PATH) return process.env.ENEL_CHROME_PATH;
+  const edge = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+  return process.platform === 'win32' && fs.existsSync(edge) ? edge : undefined;
+}
 let activeClient = null;
 let reconnectTimer = null;
 let reconnectAttempts = 0;
@@ -143,8 +149,8 @@ function initWhatsApp() {
       activeClient = client;
       client.on('qr', (qr) => {
         connectionStatus.set('WAITING_QR');
-        qrcode.generate(qr, { small: true });
-        console.log('Scan the QR code above to authenticate');
+        if (process.env.ENEL_QR_IN_TERMINAL === 'true') qrcode.generate(qr, { small: true });
+        console.log('WhatsApp is waiting for QR authentication');
       });
       client.on('authenticated', () => {
         connectionStatus.set('AUTHENTICATED');
@@ -198,6 +204,7 @@ function createClient() {
     return new Client({
       authStrategy: new LocalAuth({ dataPath: authDir }),
       puppeteer: {
+        executablePath: browserExecutable(),
         args: [
           '--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage',
           '--disable-accelerated-2d-canvas', '--no-first-run', '--no-zygote', '--disable-gpu'
@@ -212,3 +219,4 @@ function createClient() {
 
 
 module.exports = initWhatsApp;
+module.exports.browserExecutable = browserExecutable;
