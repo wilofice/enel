@@ -3,8 +3,6 @@ const http = require('http');
 const { Server } = require('socket.io');
 const path = require('path');
 const { pool } = require('./db');
-const { sendMessage } = require('./send');
-const audioJob = require('./audioJob');
 const basicAuth = require('express-basic-auth');
 const csurf = require('csurf');
 const cookieParser = require('cookie-parser');
@@ -21,6 +19,12 @@ function startDashboard(client) {
   }
   app.use(cookieParser());
   app.use(express.json());
+  if (config.collectionMode) {
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return res.status(403).json({ error: 'Collection mode is read only' });
+      next();
+    });
+  }
   app.use(csurf({ cookie: true }));
   app.use((req, res, next) => {
     res.cookie('XSRF-TOKEN', req.csrfToken());
@@ -36,6 +40,8 @@ function startDashboard(client) {
   });
 
   app.post('/send/:id', async (req, res) => {
+    if (config.collectionMode) return res.status(403).json({ error: 'Collection mode is read only' });
+    const { sendMessage } = require('./send');
     const { id } = req.params;
     const result = await pool.query('SELECT * FROM Outbox WHERE id=$1', [id]);
     if (result.rowCount === 0) return res.status(404).send('Not found');
@@ -55,16 +61,20 @@ function startDashboard(client) {
   });
 
   app.post('/asr/start', (req, res) => {
+    const audioJob = require('./audioJob');
     audioJob.startProcessing();
     res.json({ running: true });
   });
 
   app.post('/asr/pause', (req, res) => {
+    const audioJob = require('./audioJob');
     audioJob.pauseProcessing();
     res.json({ running: false });
   });
 
   app.get('/asr/status', (req, res) => {
+    if (config.collectionMode) return res.json({ running: false });
+    const audioJob = require('./audioJob');
     res.json({ running: audioJob.isProcessing() });
   });
 

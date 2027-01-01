@@ -45,7 +45,7 @@ async function start() {
     await refreshContacts(client);
   }
   startDashboard(client);
-  console.log('WhatsApp AI Auto-Responder initialized');
+  console.log('ENEL collection service initialized');
 }
 
 start().catch(err => {

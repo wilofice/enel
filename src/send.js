@@ -1,4 +1,5 @@
 const { pool } = require('./db');
+const config = require('./config');
 
 async function logAiReply(originalMessageId, draftText, status, sentMessageId) {
   try {
@@ -33,6 +34,7 @@ async function storeSentMessage(sent, chatId, text) {
 }
 
 async function sendMessage(client, chatId, text, originalMessageId) {
+  if (config.collectionMode) throw new Error('Sending disabled in collection mode');
   if (!client || !chatId || !text) {
     throw new Error('client, chatId and text are required');
   }

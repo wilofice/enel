@@ -1,19 +1,14 @@
 const { Client, LocalAuth } = require('whatsapp-web.js');
 const qrcode = require('qrcode-terminal');
 const config = require('./config');
-const { getHistory } = require('./history');
-const { draftReply } = require('./llm');
-const confirmDraft = require('./confirm');
-const { sendMessage, logAiReply } = require('./send');
 const { logMessageDetails } = require('./messageLogger');
-const { getContactName } = require('./contacts');
 const PluginManager = require('./pluginManager');
 
 // logMessageDetails is provided by messageLogger.js
 
 const messageQueue = [];
 let processingQueue = false;
-let generateDraftMessages = config.generateReplies;
+let generateDraftMessages = !config.collectionMode && config.generateReplies;
 let pluginManager = null;
 function enqueueMessage(client, msg) {
   messageQueue.push({ client, msg });
@@ -48,6 +43,12 @@ async function handleIncoming(client, msg) {
   await logMessageDetails(msg);
 
   if (!generateDraftMessages) return;
+
+  const { getHistory } = require('./history');
+  const { draftReply } = require('./llm');
+  const confirmDraft = require('./confirm');
+  const { sendMessage, logAiReply } = require('./send');
+  const { getContactName } = require('./contacts');
 
   const historyRecords = await getHistory(msg.from, config.historyLimit);
   if (historyRecords.length === 0) return;

@@ -41,9 +41,21 @@ try {
   console.warn('config.json not found or invalid, using defaults');
 }
 
+const collectionMode = process.env.ENEL_COLLECTION_MODE !== 'false';
+
 module.exports = {
   ...defaults,
   ...fileConfig,
+  collectionMode,
+  ...(collectionMode ? {
+    generateReplies: false,
+    skipVectorJob: true,
+    skipFetchHistory: true,
+    transcribeAudio: false,
+    ignoreShortMessages: false,
+    plugins: [],
+    profileEnabled: false
+  } : {}),
   databaseUrl: process.env.DATABASE_URL,
   dashboardUser: process.env.DASHBOARD_USER || fileConfig.dashboardUser || defaults.dashboardUser,
   dashboardPass: process.env.DASHBOARD_PASS || fileConfig.dashboardPass || defaults.dashboardPass

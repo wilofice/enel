@@ -3,7 +3,6 @@ const path = require('path');
 const mime = require('mime');
 const { pool } = require('./db');
 const config = require('./config');
-const asr = require('./asr');
 const { sanitizeContactName, SQL_NAME_PREFERENCE } = require('./contactName');
 
 function normalizeContactNumber(chatId) {
@@ -96,6 +95,8 @@ async function storeMedia(msg) {
 }
 
 async function transcribeAndStore(msg, filePath) {
+  if (config.collectionMode || !config.transcribeAudio) return;
+  const asr = require('./asr');
   if (!filePath) return;
   const id = msg.id._serialized || msg.id;
   const result = await asr.transcribe(filePath, config.asrLanguage);
@@ -115,7 +116,7 @@ async function transcribeAndStore(msg, filePath) {
 
 async function logMessageDetails(msg, opts = {}) {
   const {
-    transcribe = true,
+    transcribe = config.transcribeAudio === true && !config.collectionMode,
     storeMessage: shouldStoreMessage = true,
     storeMedia: shouldStoreMedia = true
   } = opts;
