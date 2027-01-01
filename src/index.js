@@ -26,7 +26,8 @@ async function start() {
   console.log('Configuration loaded:', {
     collectionMode: config.collectionMode,
     baseFolder: config.baseFolder,
-    databaseUrl: config.databaseUrl ? 'present' : 'missing'
+    dbDriver: config.dbDriver,
+    databaseConfigured: config.dbDriver === 'sqlite' ? true : Boolean(config.databaseUrl)
   });
   if (config.collectionMode) dashboardServer = startDashboard(null);
   await db.waitForDb();

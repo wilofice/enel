@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const mime = require('mime');
 const { pool } = require('./db');
 const config = require('./config');
-const { sanitizeContactName, SQL_NAME_PREFERENCE } = require('./contactName');
+const { sanitizeContactName, SQL_NAME_PREFERENCE, SQL_NAME_PREFERENCE_SQLITE } = require('./contactName');
 
 function normalizeContactNumber(chatId) {
   if (!chatId) return null;
@@ -26,6 +26,8 @@ async function storeMessage(msg) {
   const lastSentAt = msg.fromMe ? timestamp : null;
   const senderId = msg.fromMe ? msg.from : (msg.author || msg.from);
   const messageType = msg.type || (msg.hasMedia ? 'media' : 'chat');
+  const quotedMessageId = msg.quotedMsgId || (msg._data ? msg._data.quotedStanzaID || null : null);
+  const namePreferenceSql = pool.driver === 'sqlite' ? SQL_NAME_PREFERENCE_SQLITE : SQL_NAME_PREFERENCE;
 
   try {
     const rawName =
@@ -37,23 +39,25 @@ async function storeMessage(msg) {
       `INSERT INTO Contacts(id, name, contactNumber, lastSentAt, lastMessageAt)
        VALUES($1, $2, $3, $4, $5)
        ON CONFLICT (id) DO UPDATE SET
-         name = ${SQL_NAME_PREFERENCE},
+         name = ${namePreferenceSql},
          contactNumber = COALESCE(EXCLUDED.contactNumber, Contacts.contactNumber),
          lastSentAt = CASE
-           WHEN EXCLUDED.lastSentAt IS NOT NULL THEN GREATEST(EXCLUDED.lastSentAt, Contacts.lastSentAt)
+           WHEN EXCLUDED.lastSentAt IS NOT NULL AND (Contacts.lastSentAt IS NULL OR EXCLUDED.lastSentAt > Contacts.lastSentAt)
+             THEN EXCLUDED.lastSentAt
            ELSE Contacts.lastSentAt
          END,
          lastMessageAt = CASE
-           WHEN EXCLUDED.lastMessageAt IS NOT NULL THEN GREATEST(EXCLUDED.lastMessageAt, Contacts.lastMessageAt)
+           WHEN EXCLUDED.lastMessageAt IS NOT NULL AND (Contacts.lastMessageAt IS NULL OR EXCLUDED.lastMessageAt > Contacts.lastMessageAt)
+             THEN EXCLUDED.lastMessageAt
            ELSE Contacts.lastMessageAt
          END`,
       [chatId, name, contactNumber, lastSentAt, timestamp]
     );
     await pool.query(
-      `INSERT INTO Messages(id, chatId, fromMe, timestamp, body, senderId, messageType)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+      `INSERT INTO Messages(id, chatId, fromMe, timestamp, body, senderId, messageType, quotedMessageId)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        ON CONFLICT (id) DO NOTHING`,
-      [id, chatId, msg.fromMe, timestamp, body, senderId, messageType]
+      [id, chatId, msg.fromMe, timestamp, body, senderId, messageType, quotedMessageId]
     );
   } catch (err) {
     console.error('Failed to store message');

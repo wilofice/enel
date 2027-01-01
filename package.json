@@ -6,7 +6,12 @@
   "scripts": {
     "test": "jest",
     "start": "node src/index.js",
-    "send-test:ui": "node src/sendUi.js"
+    "send-test:ui": "node src/sendUi.js",
+    "storage:setup": "node src/setupDb.js",
+    "storage:status": "node src/storageCli.js status",
+    "storage:import": "node src/storageCli.js import-new-year",
+    "storage:backup": "node src/storageCli.js backup",
+    "storage:recover": "node src/storageCli.js recover"
   },
   "keywords": [],
   "author": "",

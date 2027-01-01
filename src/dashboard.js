@@ -132,7 +132,36 @@ function startDashboard(client) {
   });
 
   app.get('/contacts', async (req, res) => {
-    const { rows } = await pool.query(`
+    const contactsQuery = pool.driver === 'sqlite'
+      ? `
+      WITH normalized_contacts AS (
+        SELECT
+          c.seq,
+          c.id,
+          c.name,
+          c.profile,
+          c.lastMessageAt,
+          COALESCE(
+            digits_only(c.contactNumber),
+            CASE WHEN c.id LIKE '%@c.us' THEN substr(c.id, 1, instr(c.id, '@') - 1) ELSE NULL END
+          ) AS contactNumber
+        FROM Contacts c
+      )
+      SELECT
+        c.seq,
+        c.id,
+        c.name,
+        c.profile,
+        c.contactNumber,
+        c.lastMessageAt,
+        COALESCE(c.lastMessageAt, MAX(m.timestamp)) AS last_sent
+      FROM normalized_contacts c
+      LEFT JOIN Messages m ON c.id = m.chatId
+      WHERE is_valid_phone_digits(c.contactNumber) = 1
+      GROUP BY c.id, c.seq, c.name, c.profile, c.contactNumber, c.lastMessageAt
+      ORDER BY c.seq
+    `
+      : `
       WITH normalized_contacts AS (
         SELECT
           c.seq,
@@ -159,7 +188,8 @@ function startDashboard(client) {
       WHERE c.contactNumber ~ '^[0-9]{7,}$'
       GROUP BY c.id, c.seq, c.name, c.profile, c.contactNumber, c.lastMessageAt
       ORDER BY c.seq
-    `);
+    `;
+    const { rows } = await pool.query(contactsQuery);
     res.json(rows);
   });
 

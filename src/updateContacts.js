@@ -1,6 +1,6 @@
 const { pool } = require('./db');
 const config = require('./config');
-const { sanitizeContactName, SQL_NAME_PREFERENCE } = require('./contactName');
+const { sanitizeContactName, SQL_NAME_PREFERENCE, SQL_NAME_PREFERENCE_SQLITE } = require('./contactName');
 
 const REFRESH_KEY = 'contactsRefreshedAt';
 
@@ -88,17 +88,20 @@ async function refreshContacts(client) {
       const contactNumber = numberFromContact || numberFromId;
       const lastSentAt = lastSentMap.get(waId) || null;
       const lastMessageAt = lastMessageMap.get(waId) || null;
+      const namePreferenceSql = pool.driver === 'sqlite' ? SQL_NAME_PREFERENCE_SQLITE : SQL_NAME_PREFERENCE;
       await pool.query(
         `INSERT INTO Contacts(id, name, contactNumber, lastSentAt, lastMessageAt) VALUES($1, $2, $3, $4, $5)
          ON CONFLICT (id) DO UPDATE SET
-           name = ${SQL_NAME_PREFERENCE},
+           name = ${namePreferenceSql},
            contactNumber = COALESCE(EXCLUDED.contactNumber, Contacts.contactNumber),
            lastSentAt = CASE
-             WHEN EXCLUDED.lastSentAt IS NOT NULL THEN GREATEST(EXCLUDED.lastSentAt, Contacts.lastSentAt)
+             WHEN EXCLUDED.lastSentAt IS NOT NULL AND (Contacts.lastSentAt IS NULL OR EXCLUDED.lastSentAt > Contacts.lastSentAt)
+               THEN EXCLUDED.lastSentAt
              ELSE Contacts.lastSentAt
            END,
            lastMessageAt = CASE
-             WHEN EXCLUDED.lastMessageAt IS NOT NULL THEN GREATEST(EXCLUDED.lastMessageAt, Contacts.lastMessageAt)
+             WHEN EXCLUDED.lastMessageAt IS NOT NULL AND (Contacts.lastMessageAt IS NULL OR EXCLUDED.lastMessageAt > Contacts.lastMessageAt)
+               THEN EXCLUDED.lastMessageAt
              ELSE Contacts.lastMessageAt
            END`,
         [waId, name, contactNumber, lastSentAt, lastMessageAt]

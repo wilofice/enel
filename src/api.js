@@ -56,7 +56,7 @@ function filters(query, fixedChatId) {
     add('m.fromMe=?', query.direction === 'outgoing');
   }
   if (query.type) add('m.messageType=?', String(query.type));
-  if (query.q) add('m.body ILIKE ?', `%${String(query.q).slice(0, 200)}%`);
+  if (query.q) add('LOWER(m.body) LIKE LOWER(?)', `%${String(query.q).slice(0, 200)}%`);
   if (query.date) {
     const bounds = parisDayBounds(query.date);
     add('m.timestamp>=?', bounds.from);
@@ -104,7 +104,7 @@ function createApi({ pool, connectionStatus, mediaRoot }) {
     let where = '';
     if (req.query.q) {
       values.push(`%${String(req.query.q).slice(0, 200)}%`);
-      where = 'WHERE c.name ILIKE $1 OR c.contactNumber ILIKE $1';
+      where = "WHERE LOWER(COALESCE(c.name, '')) LIKE LOWER($1) OR LOWER(COALESCE(c.contactNumber, '')) LIKE LOWER($1)";
     }
     values.push(limit, offset);
     const result = await pool.query(
@@ -124,8 +124,9 @@ function createApi({ pool, connectionStatus, mediaRoot }) {
               a.mimeType, a.byteSize, a.status AS mediaStatus
        FROM Messages m LEFT JOIN Contacts c ON c.id=m.chatId
        LEFT JOIN Contacts sc ON sc.id=m.senderId
-       LEFT JOIN LATERAL (SELECT mimeType, byteSize, status FROM Attachments
-                          WHERE messageId=m.id ORDER BY id DESC LIMIT 1) a ON true
+       LEFT JOIN Attachments a ON a.id = (
+         SELECT MAX(a2.id) FROM Attachments a2 WHERE a2.messageId = m.id
+       )
        ${where} ORDER BY m.timestamp DESC, m.id DESC
        LIMIT $${values.length - 1} OFFSET $${values.length}`, values);
     res.json({ items: result.rows, limit, offset });
@@ -141,8 +142,9 @@ function createApi({ pool, connectionStatus, mediaRoot }) {
     const result = await pool.query(
       `SELECT m.id, m.chatId, m.senderId, m.fromMe, m.timestamp, m.body,
               a.mimeType, a.byteSize, a.status AS mediaStatus
-       FROM Messages m JOIN LATERAL (SELECT mimeType, byteSize, status FROM Attachments
-                       WHERE messageId=m.id ORDER BY id DESC LIMIT 1) a ON true
+       FROM Messages m JOIN Attachments a ON a.id = (
+         SELECT MAX(a2.id) FROM Attachments a2 WHERE a2.messageId = m.id
+       )
        ${where} ${where ? 'AND' : 'WHERE'} ${audio}
        ORDER BY m.timestamp DESC, m.id DESC
        LIMIT $${values.length - 1} OFFSET $${values.length}`, values);

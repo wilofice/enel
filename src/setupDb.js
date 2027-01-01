@@ -1,6 +1,7 @@
 const { pool } = require('./db');
+const { runSqliteMigrations } = require('./migrations');
 
-async function setup() {
+async function setupPostgres(targetPool) {
   const queries = [
     `CREATE TABLE IF NOT EXISTS Contacts (
       id TEXT PRIMARY KEY,
@@ -80,25 +81,11 @@ async function setup() {
     )`
   ];
 
-  // ensure new columns when upgrading
-  queries.push(
-    'ALTER TABLE Attachments ADD COLUMN IF NOT EXISTS mimeType TEXT'
-  );
-  queries.push(
-    'ALTER TABLE Contacts ADD COLUMN IF NOT EXISTS profile TEXT'
-  );
-  queries.push(
-    'ALTER TABLE Contacts ADD COLUMN IF NOT EXISTS contactNumber TEXT'
-  );
-  queries.push(
-    'ALTER TABLE Contacts ADD COLUMN IF NOT EXISTS lastSentAt BIGINT'
-  );
-  queries.push(
-    'ALTER TABLE Contacts ADD COLUMN IF NOT EXISTS lastMessageAt BIGINT'
-  );
-  queries.push(
-    'CREATE UNIQUE INDEX IF NOT EXISTS contacts_contactnumber_key ON Contacts(contactNumber) WHERE contactNumber IS NOT NULL'
-  );
+  queries.push('ALTER TABLE Attachments ADD COLUMN IF NOT EXISTS mimeType TEXT');
+  queries.push('ALTER TABLE Contacts ADD COLUMN IF NOT EXISTS profile TEXT');
+  queries.push('ALTER TABLE Contacts ADD COLUMN IF NOT EXISTS contactNumber TEXT');
+  queries.push('ALTER TABLE Contacts ADD COLUMN IF NOT EXISTS lastSentAt BIGINT');
+  queries.push('ALTER TABLE Contacts ADD COLUMN IF NOT EXISTS lastMessageAt BIGINT');
   queries.push(
     `UPDATE Contacts
         SET contactNumber = NULLIF(REGEXP_REPLACE(contactNumber, '[^0-9]', '', 'g'), '')
@@ -120,43 +107,48 @@ async function setup() {
           OR contactNumber !~ '^[0-9]{7,}$')`
   );
   queries.push(
-    'ALTER TABLE Transcripts ADD COLUMN IF NOT EXISTS language TEXT'
+    'CREATE UNIQUE INDEX IF NOT EXISTS contacts_contactnumber_key ON Contacts(contactNumber) WHERE contactNumber IS NOT NULL'
   );
-  queries.push(
-    'ALTER TABLE Transcripts ADD COLUMN IF NOT EXISTS languageConfidence REAL'
-  );
-  queries.push(
-    'ALTER TABLE Transcripts ADD COLUMN IF NOT EXISTS translatedText TEXT'
-  );
-  queries.push(
-    'ALTER TABLE Transcripts ADD COLUMN IF NOT EXISTS translationLanguage TEXT'
-  );
-  queries.push(
-    'ALTER TABLE Outbox ADD COLUMN IF NOT EXISTS sentMessageId TEXT'
-  );
+  queries.push('ALTER TABLE Transcripts ADD COLUMN IF NOT EXISTS language TEXT');
+  queries.push('ALTER TABLE Transcripts ADD COLUMN IF NOT EXISTS languageConfidence REAL');
+  queries.push('ALTER TABLE Transcripts ADD COLUMN IF NOT EXISTS translatedText TEXT');
+  queries.push('ALTER TABLE Transcripts ADD COLUMN IF NOT EXISTS translationLanguage TEXT');
+  queries.push('ALTER TABLE Outbox ADD COLUMN IF NOT EXISTS sentMessageId TEXT');
   queries.push('ALTER TABLE Messages ADD COLUMN IF NOT EXISTS senderId TEXT');
   queries.push('ALTER TABLE Messages ADD COLUMN IF NOT EXISTS messageType TEXT');
+  queries.push('ALTER TABLE Messages ADD COLUMN IF NOT EXISTS quotedMessageId TEXT');
   queries.push('ALTER TABLE Attachments ADD COLUMN IF NOT EXISTS byteSize BIGINT');
   queries.push("ALTER TABLE Attachments ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'saved'");
   queries.push('CREATE INDEX IF NOT EXISTS attachments_messageid_idx ON Attachments(messageId)');
   queries.push('CREATE INDEX IF NOT EXISTS messages_chat_time_idx ON Messages(chatId, timestamp DESC)');
   queries.push('CREATE INDEX IF NOT EXISTS messages_time_idx ON Messages(timestamp DESC)');
 
-  for (const q of queries) {
-    try {
-      await pool.query(q);
-    } catch (err) {
-      console.error('Error executing query:', q, err.message);
-      throw err;
+  await targetPool.withTransaction(async (client) => {
+    for (const q of queries) {
+      await client.query(q);
     }
+  });
+  return { driver: 'postgres', latestVersion: 1, appliedNow: [] };
+}
+
+async function setup(targetPool = pool) {
+  let result;
+  if (targetPool.driver === 'sqlite') {
+    result = runSqliteMigrations(targetPool);
+  } else {
+    result = await setupPostgres(targetPool);
   }
-  console.log('Database schema ensured');
+  console.log(`Database schema ensured (${result.driver}, version ${result.latestVersion})`);
+  return result;
 }
 
 if (require.main === module) {
   setup()
     .then(() => process.exit(0))
-    .catch(() => process.exit(1));
+    .catch((err) => {
+      console.error('Database setup failed:', err.message);
+      process.exit(1);
+    });
 }
 
 module.exports = setup;

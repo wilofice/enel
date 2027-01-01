@@ -13,6 +13,10 @@ function checkWhisper() {
 }
 
 function checkDatabaseUrl() {
+  if (config.dbDriver === 'sqlite') {
+    console.log('SQLite database configured:', config.sqlitePath);
+    return true;
+  }
   if (config.databaseUrl) {
     console.log('DATABASE_URL configured');
     return true;

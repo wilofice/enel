@@ -42,6 +42,30 @@ try {
 }
 
 const collectionMode = process.env.ENEL_COLLECTION_MODE !== 'false';
+const baseFolder = fileConfig.baseFolder || defaults.baseFolder;
+const databaseUrl = process.env.DATABASE_URL || null;
+
+function resolveDbDriver() {
+  const explicit = (process.env.ENEL_DB_DRIVER || '').trim().toLowerCase();
+  if (explicit === 'postgres' || explicit === 'postgresql') return 'postgres';
+  if (explicit === 'sqlite') return 'sqlite';
+  if (databaseUrl && /^postgres(?:ql)?:\/\//i.test(databaseUrl)) return 'postgres';
+  return 'sqlite';
+}
+
+function resolveSqlitePath() {
+  if (process.env.ENEL_SQLITE_PATH) {
+    return path.resolve(process.env.ENEL_SQLITE_PATH);
+  }
+  if (databaseUrl && /^sqlite:/i.test(databaseUrl)) {
+    const rawPath = databaseUrl.replace(/^sqlite:(\/\/)?/i, '');
+    return rawPath === ':memory:' ? ':memory:' : path.resolve(rawPath);
+  }
+  return path.resolve(__dirname, '..', baseFolder, 'enel.sqlite');
+}
+
+const dbDriver = resolveDbDriver();
+const sqlitePath = resolveSqlitePath();
 
 module.exports = {
   ...defaults,
@@ -56,7 +80,9 @@ module.exports = {
     plugins: [],
     profileEnabled: false
   } : {}),
-  databaseUrl: process.env.DATABASE_URL,
+  databaseUrl,
+  dbDriver,
+  sqlitePath,
   dashboardUser: process.env.DASHBOARD_USER || fileConfig.dashboardUser || defaults.dashboardUser,
   dashboardPass: process.env.DASHBOARD_PASS || fileConfig.dashboardPass || defaults.dashboardPass
 };

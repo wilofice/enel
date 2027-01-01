@@ -1,7 +1,7 @@
 const { pool } = require('./db');
 const config = require('./config');
 const { logMessageDetails } = require('./messageLogger');
-const { sanitizeContactName, SQL_NAME_PREFERENCE } = require('./contactName');
+const { sanitizeContactName, SQL_NAME_PREFERENCE, SQL_NAME_PREFERENCE_SQLITE } = require('./contactName');
 
 function normalizeChatId(chat) {
   if (!chat) return null;
@@ -28,9 +28,10 @@ async function upsertContact(chat) {
     null;
   const displayName = sanitizeContactName(rawDisplayName, id);
   try {
+    const namePreferenceSql = pool.driver === 'sqlite' ? SQL_NAME_PREFERENCE_SQLITE : SQL_NAME_PREFERENCE;
     await pool.query(
       `INSERT INTO Contacts(id, name) VALUES($1, $2)
-       ON CONFLICT (id) DO UPDATE SET name = ${SQL_NAME_PREFERENCE}`,
+       ON CONFLICT (id) DO UPDATE SET name = ${namePreferenceSql}`,
       [id, displayName]
     );
   } catch (err) {
@@ -83,7 +84,12 @@ async function fetchHistory(client, limit = config.fetchHistoryMessageLimit || 2
     }
     if (latestTimestamp !== null) {
       await pool.query(
-        `UPDATE Contacts SET lastMessageAt = GREATEST(COALESCE(lastMessageAt, 0), $2) WHERE id=$1`,
+        `UPDATE Contacts
+            SET lastMessageAt = CASE
+              WHEN lastMessageAt IS NULL OR $2 > lastMessageAt THEN $2
+              ELSE lastMessageAt
+            END
+          WHERE id = $1`,
         [id, latestTimestamp]
       );
     }
