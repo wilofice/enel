@@ -5,6 +5,21 @@ const fs = require('fs');
 const QRCode = require('qrcode');
 const { sendOnce } = require('./sendOnce');
 
+function safeInitError(err) {
+  const allowed = new Set(['Error', 'TimeoutError', 'ProtocolError', 'TargetCloseError']);
+  const name = allowed.has(err?.name) ? err.name : 'Error';
+  const match = /^Waiting failed: (\d{1,7})ms exceeded$/.exec(String(err?.message || ''));
+  return { name, message: match ? `Waiting failed: ${match[1]}ms exceeded` : 'Détails sensibles masqués' };
+}
+
+function clientOptions() {
+  const edge = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+  return {
+    authTimeoutMs: 60000,
+    puppeteer: { headless: true, timeout: 60000, executablePath: process.env.ENEL_CHROME_PATH || (fs.existsSync(edge) ? edge : undefined), args: ['--no-sandbox'] }
+  };
+}
+
 function createApp({ client, token, getStatus }) {
   const app = express();
   let sending = false;
@@ -44,8 +59,7 @@ async function main() {
   const { Client, LocalAuth } = require('whatsapp-web.js');
   const { acquireLock } = require('./lock');
   acquireLock();
-  const edge = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-  const client = new Client({ authStrategy: new LocalAuth({ dataPath: path.resolve(__dirname, '..', '.wwebjs_auth') }), puppeteer: { headless: true, executablePath: process.env.ENEL_CHROME_PATH || (fs.existsSync(edge) ? edge : undefined), args: ['--no-sandbox'] } });
+  const client = new Client({ ...clientOptions(), authStrategy: new LocalAuth({ dataPath: path.resolve(__dirname, '..', '.wwebjs_auth') }) });
   const token = crypto.randomBytes(24).toString('hex');
   const status = { state: 'STARTING', qr: null };
   client.on('qr', qr => { status.state = 'WAITING_QR'; status.qr = qr; });
@@ -56,12 +70,24 @@ async function main() {
   client.on('error', () => { status.state = 'ERROR'; status.qr = null; });
   const server = createApp({ client, token, getStatus: () => status }).listen(0, '127.0.0.1', () => {
     const url = `http://127.0.0.1:${server.address().port}/#${token}`;
-    const { spawn } = require('child_process');
-    spawn('explorer.exe', [url], { detached: true, stdio: 'ignore' }).unref();
-    console.log('Interface locale démarrée dans le navigateur.');
+    if (process.stdin.isTTY && process.stdout.isTTY) {
+      console.log('Ouvre cette adresse privée dans ton navigateur si celui-ci ne s’ouvre pas :');
+      console.log(url);
+      console.log('Ne partage pas cette adresse. Pour arrêter : Ctrl+C.');
+      const { spawn } = require('child_process');
+      const opener = spawn('explorer.exe', [url], { detached: true, stdio: 'ignore' });
+      opener.on('error', () => console.error('Ouverture automatique impossible : utilise l’adresse affichée.'));
+      opener.unref();
+    } else {
+      console.log('Interface démarrée sans terminal interactif. Relance npm run send-test:ui depuis le bureau Windows.');
+    }
   });
-  client.initialize().catch(() => { status.state = 'ERROR'; console.error('Démarrage WhatsApp impossible.'); });
+  client.initialize().catch(err => {
+    status.state = 'ERROR';
+    const safe = safeInitError(err);
+    console.error(`Démarrage WhatsApp impossible : ${safe.name} : ${safe.message}`);
+  });
 }
 
 if (require.main === module) main().catch(() => { console.error('Démarrage impossible.'); process.exitCode = 1; });
-module.exports = { createApp };
+module.exports = { createApp, safeInitError, clientOptions };

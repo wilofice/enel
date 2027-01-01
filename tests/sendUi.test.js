@@ -1,5 +1,12 @@
 const { createApp } = require('../src/sendUi');
 
+test('sanitizes initialization errors without exposing sensitive text', () => {
+  const { safeInitError, clientOptions } = require('../src/sendUi');
+  expect(safeInitError({ name: 'TimeoutError', message: 'Waiting failed: 60000ms exceeded' })).toEqual({ name: 'TimeoutError', message: 'Waiting failed: 60000ms exceeded' });
+  expect(JSON.stringify(safeInitError({ name: 'QR token', message: 'cookie=secret' }))).not.toContain('secret');
+  expect(clientOptions().authTimeoutMs).toBe(60000);
+});
+
 test('requires a secret and does not send twice', async () => {
   const client = { getNumberId: jest.fn().mockResolvedValue({ _serialized: 'id@c.us' }), sendMessage: jest.fn().mockResolvedValue({}) };
   const app = createApp({ client, token: 'test-secret', getStatus: () => ({ state: 'READY' }) });
