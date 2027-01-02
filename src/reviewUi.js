@@ -25,6 +25,8 @@ const {
   getResumeCursor
 } = require('./campaignStore');
 const { backupDatabase } = require('./storageBackup');
+const { transcribeMessageById } = require('./audioJob');
+const { hasWhisper } = require('./asr');
 
 const DEFAULT_CAMPAIGN_ID = 'new-year-2027';
 const ALLOWED_COHORTS = new Set(['named_first', 'unnamed_deferred']);
@@ -201,6 +203,8 @@ function createReviewApp({
   campaignId = DEFAULT_CAMPAIGN_ID,
   backupDir = path.resolve(process.env.USERPROFILE || '.', 'enel-session-archives', 'db-backups'),
   mediaDir = path.resolve(__dirname, '..', 'data', 'campaign-media'),
+  dataRoot = path.resolve(__dirname, '..', 'data'),
+  transcribeFn = null,
   allowLan = false,
   lanNoAuth = false,
   accessCredentialsPath = path.resolve(__dirname, '..', 'data', 'review-access.json'),
@@ -208,6 +212,7 @@ function createReviewApp({
   getClientIp = (req) => req.socket?.remoteAddress || req.ip || ''
 } = {}) {
   const app = express();
+  const inFlightTranscriptions = new Map();
   const credentials = allowLan ? loadOrCreateAccessCredentials(accessCredentialsPath) : null;
   const expectedSessionToken = credentials ? sessionTokenFor(credentials) : null;
 
@@ -235,7 +240,7 @@ function createReviewApp({
     res.set('X-Content-Type-Options', 'nosniff');
     res.set(
       'Content-Security-Policy',
-      "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'"
+      "default-src 'self'; img-src 'self' data:; media-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'"
     );
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       if (!isSameHostOrigin(req.get('origin'), req.headers.host, allowLan) ||
@@ -582,6 +587,176 @@ function createReviewApp({
     } catch (err) {
       res.status(400).json({ error: err.message });
     }
+  });
+
+  const DEFAULT_REPLIES_SINCE = Math.floor(Date.parse('2027-01-01T22:10:00.000Z') / 1000);
+
+  function loadRecentReplies(sinceUnix = DEFAULT_REPLIES_SINCE) {
+    const rows = dbPool.querySync(
+      `SELECT m.id, m.chatId, m.fromMe, m.timestamp, m.body, m.messageType,
+              COALESCE(r.displayNameSnapshot, c.name) AS displayname,
+              r.id AS recipientid, r.sendState AS campaignsendstate,
+              a.mimeType, a.byteSize, a.status AS mediastatus, a.filePath,
+              t.transcriptText, t.language AS transcriptlang, t.asrEngine
+         FROM Messages m
+         LEFT JOIN Contacts c ON c.id = m.chatId
+         LEFT JOIN CampaignRecipients r
+           ON r.contactId = m.chatId AND r.campaignId = $1
+         LEFT JOIN Attachments a
+           ON a.id = (SELECT MAX(a2.id) FROM Attachments a2 WHERE a2.messageId = m.id)
+         LEFT JOIN Transcripts t
+           ON t.id = (SELECT MAX(t2.id) FROM Transcripts t2 WHERE t2.messageId = m.id)
+        WHERE m.timestamp >= $2
+          AND m.chatId NOT LIKE '%@g.us'
+          AND COALESCE(m.messageType, 'chat') NOT IN ('protocol', 'notification_template', 'e2e_notification')
+        ORDER BY m.timestamp ASC`,
+      [campaignId, sinceUnix]
+    ).rows;
+
+    const convMap = new Map();
+    let untranscribedIncomingAudio = 0;
+
+    for (const row of rows) {
+      const isAudio = ['ptt', 'audio'].includes(row.messagetype) || String(row.mimetype || '').startsWith('audio/');
+      const audioAvailable = isAudio && row.mediastatus === 'saved' && Boolean(row.filepath) && fs.existsSync(row.filepath);
+      if (audioAvailable && !row.fromme && !row.transcripttext) {
+        untranscribedIncomingAudio++;
+      }
+
+      let conv = convMap.get(row.chatid);
+      if (!conv) {
+        const isCampaign = ['server_acknowledged', 'delivered'].includes(row.campaignsendstate);
+        conv = {
+          chatId: row.chatid,
+          recipientId: row.recipientid || null,
+          displayName: row.displayname || 'Contact',
+          isCampaignContact: isCampaign,
+          lastTimestamp: Number(row.timestamp || 0),
+          hasIncoming: false,
+          hasAudio: false,
+          untranscribedCount: 0,
+          messages: []
+        };
+        convMap.set(row.chatid, conv);
+      }
+
+      if (!row.fromme) conv.hasIncoming = true;
+      if (isAudio) conv.hasAudio = true;
+      if (audioAvailable && !row.fromme && !row.transcripttext) conv.untranscribedCount++;
+      if (Number(row.timestamp || 0) > conv.lastTimestamp) conv.lastTimestamp = Number(row.timestamp || 0);
+
+      conv.messages.push({
+        id: row.id,
+        fromMe: Boolean(row.fromme),
+        timestamp: Number(row.timestamp || 0),
+        type: row.messagetype || 'chat',
+        body: row.body || '',
+        isAudio,
+        audioAvailable,
+        audioUrl: audioAvailable ? `/api/audio/${encodeURIComponent(row.id)}/file` : null,
+        mimeType: row.mimetype || null,
+        byteSize: row.bytesize ? Number(row.bytesize) : null,
+        transcript: row.transcripttext || null,
+        transcriptLanguage: row.transcriptlang || null,
+        asrEngine: row.asrengine || null
+      });
+    }
+
+    const conversations = [...convMap.values()]
+      .filter(c => c.hasIncoming)
+      .sort((a, b) => b.lastTimestamp - a.lastTimestamp);
+
+    return {
+      whisperAvailable: hasWhisper(),
+      totalConversations: conversations.length,
+      campaignReplyCount: conversations.filter(c => c.isCampaignContact).length,
+      untranscribedIncomingAudio,
+      conversations
+    };
+  }
+
+  app.get('/api/replies', (req, res) => {
+    const since = req.query.since ? Number(req.query.since) : DEFAULT_REPLIES_SINCE;
+    const safeSince = Number.isFinite(since) && since > 0 ? Math.floor(since) : DEFAULT_REPLIES_SINCE;
+    res.json(loadRecentReplies(safeSince));
+  });
+
+  app.get('/api/audio/:messageId/file', (req, res) => {
+    const messageId = String(req.params.messageId || '');
+    const row = dbPool.querySync(
+      `SELECT a.filePath, a.mimeType
+         FROM Attachments a
+        WHERE a.messageId = $1 AND a.status = 'saved' AND a.filePath IS NOT NULL
+        ORDER BY a.id DESC
+        LIMIT 1`,
+      [messageId]
+    ).rows[0];
+    if (!row || !row.filepath) {
+      return res.status(404).json({ error: 'Fichier audio introuvable.' });
+    }
+    const absRoot = path.resolve(dataRoot);
+    const fullPath = path.resolve(row.filepath);
+    if (!fullPath.startsWith(absRoot + path.sep) || !fs.existsSync(fullPath)) {
+      return res.status(404).json({ error: 'Fichier audio absent.' });
+    }
+    res.type((row.mimetype || 'audio/ogg').split(';')[0]);
+    res.sendFile(fullPath);
+  });
+
+  app.post('/api/audio/:messageId/transcribe', async (req, res) => {
+    const messageId = String(req.params.messageId || '');
+    const force = req.body?.force === true;
+    const actor = isLoopbackIp(getClientIp(req)) ? 'operator_web_ui' : 'operator_mobile_lan';
+    try {
+      let promise = inFlightTranscriptions.get(messageId);
+      if (!promise) {
+        promise = transcribeMessageById(messageId, {
+          dbPool,
+          force,
+          actor,
+          mediaRoot: dataRoot,
+          ...(transcribeFn ? { transcribeFn } : {})
+        }).finally(() => inFlightTranscriptions.delete(messageId));
+        inFlightTranscriptions.set(messageId, promise);
+      }
+      const result = await promise;
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/replies/transcribe-recent', async (req, res) => {
+    const actor = isLoopbackIp(getClientIp(req)) ? 'operator_web_ui' : 'operator_mobile_lan';
+    const data = loadRecentReplies(DEFAULT_REPLIES_SINCE);
+    const targets = [];
+    for (const conv of data.conversations) {
+      for (const msg of conv.messages) {
+        if (msg.audioAvailable && !msg.fromMe && !msg.transcript) {
+          targets.push(msg.id);
+        }
+      }
+    }
+    const results = [];
+    for (const messageId of targets) {
+      try {
+        const out = await transcribeMessageById(messageId, {
+          dbPool,
+          actor,
+          mediaRoot: dataRoot,
+          ...(transcribeFn ? { transcribeFn } : {})
+        });
+        results.push({ messageId, ok: true, language: out.language });
+      } catch (err) {
+        results.push({ messageId, ok: false, error: err.message });
+      }
+    }
+    res.json({
+      ok: true,
+      processed: results.length,
+      succeeded: results.filter(r => r.ok).length,
+      results
+    });
   });
 
   app.post('/api/recipients/:id/brief', (req, res) => {

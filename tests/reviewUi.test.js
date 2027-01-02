@@ -350,4 +350,81 @@ describe('ENEL standalone Review UI', () => {
       pool.closeSync();
     }
   });
+
+  test('Step 4 replies & audio endpoint streams saved audio and transcribes on demand with caching', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enel-review-audio-'));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, 'enel.sqlite');
+    const audioDir = path.join(dir, 'audio-files');
+    fs.mkdirSync(audioDir, { recursive: true });
+    const audioFile = path.join(audioDir, 'sample.ogg');
+    fs.writeFileSync(audioFile, Buffer.from('OggS-fake-audio'));
+
+    const pool = createSqlitePool(dbPath);
+    let server = null;
+    let transcribeCalls = 0;
+
+    try {
+      await setupDb(pool);
+      importNewYearCampaignFiles(pool, createFixture(dir));
+      const b1 = pool.querySync('SELECT id, contactId FROM CampaignRecipients ORDER BY queueOrder ASC LIMIT 1').rows[0];
+      pool.querySync("UPDATE CampaignRecipients SET reviewStatus = 'approved', sendState = 'server_acknowledged' WHERE id = $1", [b1.id]);
+
+      const ts = Math.floor(Date.parse('2027-01-01T23:00:00.000Z') / 1000);
+      pool.querySync(
+        "INSERT INTO Messages(id, chatId, fromMe, timestamp, body, messageType) VALUES ($1, $2, 0, $3, '', 'ptt')",
+        ['msg-audio-1', b1.contactid, ts]
+      );
+      pool.querySync(
+        "INSERT INTO Attachments(messageId, filePath, mimeType, byteSize, status) VALUES ($1, $2, 'audio/ogg; codecs=opus', 15, 'saved')",
+        ['msg-audio-1', audioFile]
+      );
+
+      const app = createReviewApp({
+        dbPool: pool,
+        dataRoot: dir,
+        transcribeFn: async () => {
+          transcribeCalls++;
+          return { text: 'Bonne année à toi aussi !', confidence: 1, language: 'fr', languageConfidence: 0.99, model: 'medium' };
+        }
+      });
+      server = app.listen(0, '127.0.0.1');
+      await new Promise(resolve => server.once('listening', resolve));
+      const root = `http://127.0.0.1:${server.address().port}`;
+
+      expect((await fetch(`${root}/replies.html`)).status).toBe(200);
+
+      const replies1 = await (await fetch(`${root}/api/replies`)).json();
+      expect(replies1.campaignReplyCount).toBe(1);
+      expect(replies1.untranscribedIncomingAudio).toBe(1);
+      expect(replies1.conversations[0].messages[0].audioAvailable).toBe(true);
+
+      const streamRes = await fetch(`${root}/api/audio/msg-audio-1/file`);
+      expect(streamRes.status).toBe(200);
+      expect(await streamRes.text()).toBe('OggS-fake-audio');
+
+      // On-demand transcription
+      const tr1 = await (await fetch(`${root}/api/audio/msg-audio-1/transcribe`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+      })).json();
+      expect(tr1.ok).toBe(true);
+      expect(tr1.cached).toBe(false);
+      expect(tr1.text).toBe('Bonne année à toi aussi !');
+      expect(transcribeCalls).toBe(1);
+
+      // Second call uses cached transcript from SQLite without re-running Whisper
+      const tr2 = await (await fetch(`${root}/api/audio/msg-audio-1/transcribe`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+      })).json();
+      expect(tr2.cached).toBe(true);
+      expect(transcribeCalls).toBe(1);
+
+      const replies2 = await (await fetch(`${root}/api/replies`)).json();
+      expect(replies2.untranscribedIncomingAudio).toBe(0);
+      expect(replies2.conversations[0].messages[0].transcript).toBe('Bonne année à toi aussi !');
+    } finally {
+      if (server) server.close();
+      pool.closeSync();
+    }
+  });
 });

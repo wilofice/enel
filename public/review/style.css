@@ -867,6 +867,74 @@ body {
   }
 }
 
+/* Step 4 Replies & Audio player */
+.reply-thread {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.msg-bubble {
+  padding: 9px 12px;
+  border-radius: 12px;
+  max-width: 92%;
+  border: 1px solid var(--border);
+}
+
+.msg-in {
+  align-self: flex-start;
+  background: #f8fafc;
+}
+
+.msg-out {
+  align-self: flex-end;
+  background: #e7ffdb;
+  border-color: #bbf7d0;
+}
+
+.msg-meta {
+  font-size: 0.74rem;
+  color: var(--muted);
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+.msg-body {
+  font-size: 0.93rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.audio-wrap {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.audio-wrap audio {
+  width: 100%;
+  max-width: 340px;
+  height: 38px;
+}
+
+.transcript-box {
+  background: #ffffff;
+  border: 1px solid #bfdbfe;
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.9rem;
+}
+
+.transcript-head {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--accent);
+  margin-bottom: 3px;
+}
+
 /* Mobile-first responsive ergonomics */
 @media (max-width: 680px) {
   .step-nav { width: 100%; }
