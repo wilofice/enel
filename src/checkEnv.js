@@ -1,18 +1,21 @@
-const { execSync } = require('child_process');
 const config = require('./config');
+const { findWhisperBinary } = require('./asr');
 
 function checkWhisper() {
-  try {
-    execSync('which whisper', { stdio: 'ignore' });
-    console.log('Whisper binary found');
+  const bin = findWhisperBinary();
+  if (bin) {
+    console.log('Whisper binary found:', bin);
     return true;
-  } catch (err) {
-    console.warn('Whisper binary not found in PATH');
-    return false;
   }
+  console.warn('Whisper binary not found in PATH');
+  return false;
 }
 
 function checkDatabaseUrl() {
+  if (config.dbDriver === 'sqlite') {
+    console.log('SQLite database configured:', config.sqlitePath);
+    return true;
+  }
   if (config.databaseUrl) {
     console.log('DATABASE_URL configured');
     return true;

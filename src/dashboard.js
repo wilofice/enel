@@ -3,14 +3,18 @@ const http = require('http');
 const { Server } = require('socket.io');
 const path = require('path');
 const { pool } = require('./db');
-const { sendMessage } = require('./send');
-const audioJob = require('./audioJob');
 const basicAuth = require('express-basic-auth');
 const csurf = require('csurf');
 const cookieParser = require('cookie-parser');
 const config = require('./config');
+const { createApi } = require('./api');
+const connectionStatus = require('./connectionStatus');
 
 function startDashboard(client) {
+  const host = process.env.ENEL_BIND_HOST || '127.0.0.1';
+  if (host !== '127.0.0.1' && host !== '::1' && !(config.dashboardUser && config.dashboardPass)) {
+    throw new Error('Dashboard credentials required for non-local binding');
+  }
   const app = express();
   const server = http.createServer(app);
   const io = new Server(server);
@@ -19,8 +23,16 @@ function startDashboard(client) {
     users[config.dashboardUser] = config.dashboardPass;
     app.use(basicAuth({ users, challenge: true }));
   }
+  app.use('/api/v1', createApi({ pool, connectionStatus,
+    mediaRoot: path.resolve(__dirname, '..', config.baseFolder) }));
   app.use(cookieParser());
   app.use(express.json());
+  if (config.collectionMode) {
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return res.status(403).json({ error: 'Collection mode is read only' });
+      next();
+    });
+  }
   app.use(csurf({ cookie: true }));
   app.use((req, res, next) => {
     res.cookie('XSRF-TOKEN', req.csrfToken());
@@ -36,6 +48,8 @@ function startDashboard(client) {
   });
 
   app.post('/send/:id', async (req, res) => {
+    if (config.collectionMode) return res.status(403).json({ error: 'Collection mode is read only' });
+    const { sendMessage } = require('./send');
     const { id } = req.params;
     const result = await pool.query('SELECT * FROM Outbox WHERE id=$1', [id]);
     if (result.rowCount === 0) return res.status(404).send('Not found');
@@ -55,16 +69,20 @@ function startDashboard(client) {
   });
 
   app.post('/asr/start', (req, res) => {
+    const audioJob = require('./audioJob');
     audioJob.startProcessing();
     res.json({ running: true });
   });
 
   app.post('/asr/pause', (req, res) => {
+    const audioJob = require('./audioJob');
     audioJob.pauseProcessing();
     res.json({ running: false });
   });
 
   app.get('/asr/status', (req, res) => {
+    if (config.collectionMode) return res.json({ running: false });
+    const audioJob = require('./audioJob');
     res.json({ running: audioJob.isProcessing() });
   });
 
@@ -114,7 +132,36 @@ function startDashboard(client) {
   });
 
   app.get('/contacts', async (req, res) => {
-    const { rows } = await pool.query(`
+    const contactsQuery = pool.driver === 'sqlite'
+      ? `
+      WITH normalized_contacts AS (
+        SELECT
+          c.seq,
+          c.id,
+          c.name,
+          c.profile,
+          c.lastMessageAt,
+          COALESCE(
+            digits_only(c.contactNumber),
+            CASE WHEN c.id LIKE '%@c.us' THEN substr(c.id, 1, instr(c.id, '@') - 1) ELSE NULL END
+          ) AS contactNumber
+        FROM Contacts c
+      )
+      SELECT
+        c.seq,
+        c.id,
+        c.name,
+        c.profile,
+        c.contactNumber,
+        c.lastMessageAt,
+        COALESCE(c.lastMessageAt, MAX(m.timestamp)) AS last_sent
+      FROM normalized_contacts c
+      LEFT JOIN Messages m ON c.id = m.chatId
+      WHERE is_valid_phone_digits(c.contactNumber) = 1
+      GROUP BY c.id, c.seq, c.name, c.profile, c.contactNumber, c.lastMessageAt
+      ORDER BY c.seq
+    `
+      : `
       WITH normalized_contacts AS (
         SELECT
           c.seq,
@@ -141,7 +188,8 @@ function startDashboard(client) {
       WHERE c.contactNumber ~ '^[0-9]{7,}$'
       GROUP BY c.id, c.seq, c.name, c.profile, c.contactNumber, c.lastMessageAt
       ORDER BY c.seq
-    `);
+    `;
+    const { rows } = await pool.query(contactsQuery);
     res.json(rows);
   });
 
@@ -160,7 +208,12 @@ function startDashboard(client) {
   });
 
   const port = config.dashboardPort || 3000;
-  server.listen(port, () => console.log(`Dashboard running on http://localhost:${port}`));
+  server.on('error', () => {
+    console.error('Dashboard listener failed');
+    process.exit(1);
+  });
+  server.listen(port, host, () => console.log(`Dashboard running on http://${host}:${port}`));
+  return server;
 }
 
 if (require.main === module) {

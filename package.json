@@ -5,13 +5,22 @@
   "main": "src/index.js",
   "scripts": {
     "test": "jest",
-    "start": "node src/index.js"
+    "start": "node src/index.js",
+    "listen": "node src/listener.js",
+    "send-test:ui": "node src/sendUi.js",
+    "review:ui": "node src/reviewUi.js",
+    "storage:setup": "node src/setupDb.js",
+    "storage:status": "node src/storageCli.js status",
+    "storage:import": "node src/storageCli.js import-new-year",
+    "storage:backup": "node src/storageCli.js backup",
+    "storage:recover": "node src/storageCli.js recover"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "chromadb": "^3.0.6",
     "cookie-parser": "^1.4.7",
     "csurf": "^1.11.0",
@@ -19,13 +28,22 @@
     "express": "^4.19.2",
     "express-basic-auth": "^1.2.1",
     "inquirer": "^8.2.6",
+    "mime": "^3.0.0",
     "node-fetch": "^3.3.2",
     "pg": "^8.11.5",
+    "qrcode": "^1.5.4",
     "qrcode-terminal": "^0.12.0",
     "socket.io": "^4.7.5",
-    "whatsapp-web.js": "^1.34.6"
+    "whatsapp-web.js": "1.34.9-alpha.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "jest": "^29.6.1"
+  },
+  "overrides": {
+    "csurf": {
+      "cookie": "^0.7.2"
+    },
+    "whatsapp-web": {}
   }
 }

@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ENEL — Revue des contacts (Hors WhatsApp)</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <h1>ENEL · Campagne 2027</h1>
+        <span class="safety-pill" id="safetyBadge">Hors WhatsApp · Aucun envoi actif</span>
+      </div>
+      <nav class="step-nav" aria-label="Étapes de préparation">
+        <a class="step-link active" href="/">1. Sélection</a>
+        <a class="step-link" href="/messages.html" id="step2Link">2. Consignes</a>
+        <a class="step-link" href="/validate.html" id="step3Link">3. Validation</a>
+        <a class="step-link" href="/replies.html">4. Réponses</a>
+      </nav>
+      <div class="topbar-actions" id="topbarActions">
+        <button type="button" class="btn btn-ghost btn-sm hidden" id="mobilePairBtn">Téléphone (QR)</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="toggleDefaultMsgBtn">Message</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="backupBtn">Sauvegarder</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container hidden" id="unlockView">
+    <section class="panel unlock-panel">
+      <h2>Accès mobile privé (Wi-Fi maison)</h2>
+      <p class="muted">Pour protéger tes contacts sur le réseau local, saisis le code d'accès affiché sur le PC (ou scanne le QR depuis <code>http://127.0.0.1:3010</code> → <strong>Téléphone (QR)</strong>).</p>
+      <form id="unlockForm" class="unlock-form">
+        <input type="text" id="unlockCodeInput" autocomplete="one-time-code" autocapitalize="characters" placeholder="Ex : XXXX-XXXX" required>
+        <button type="submit" class="btn btn-primary btn-lg">Déverrouiller cet appareil</button>
+      </form>
+      <p class="unlock-error hidden" id="unlockError"></p>
+      <p class="muted">Une fois validé, ce téléphone reste connecté 7 jours via cookie local sécurisé.</p>
+    </section>
+  </main>
+
+  <div class="modal-backdrop hidden" id="qrModal" role="dialog" aria-modal="true" aria-labelledby="qrModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="qrModalTitle">Ouvrir sur ton téléphone</h2>
+        <button type="button" class="btn btn-ghost btn-sm" id="closeQrModalBtn">Fermer</button>
+      </div>
+      <p class="muted">Connecte ton téléphone au même Wi-Fi maison, puis scanne ce QR pour ouvrir l'interface déjà déverrouillée :</p>
+      <div class="qr-wrap">
+        <img id="qrImage" alt="QR d'accès mobile local">
+      </div>
+      <div class="qr-details">
+        <div><span class="muted">Adresse Wi-Fi :</span> <code id="qrLanUrl"></code></div>
+        <div id="qrCodeRow"><span class="muted">Code manuel :</span> <code id="qrAccessCode" class="access-code"></code></div>
+      </div>
+      <p class="muted">Ne partage pas ce QR ou ce code. Tout ce que tu fais sur le téléphone est synchronisé en temps réel dans <code>data/enel.sqlite</code>.</p>
+    </div>
+  </div>
+
+  <main class="container hidden" id="appView">
+    <section class="panel default-message-panel hidden" id="defaultMsgPanel">
+      <div class="panel-header">
+        <div>
+          <h2>Message de vœux par défaut (campagne 2027)</h2>
+          <p class="muted">Utilisé pour tous les contacts approuvés sans message personnalisé. Aucun envoi n'est déclenché depuis cette page.</p>
+        </div>
+      </div>
+      <textarea id="defaultMsgInput" rows="3" maxlength="4000" placeholder="Texte de vœux par défaut..."></textarea>
+      <div class="panel-actions">
+        <span class="muted" id="defaultMsgMeta"></span>
+        <button type="button" class="btn btn-primary" id="saveDefaultMsgBtn">Enregistrer</button>
+      </div>
+    </section>
+
+    <section class="panel overview-panel">
+      <div class="overview-top">
+        <div class="cohort-tabs" role="tablist" aria-label="Cohortes">
+          <button type="button" class="tab-btn active" id="tabNamed" data-cohort="named_first">
+            77 nommés
+          </button>
+          <button type="button" class="tab-btn" id="tabUnnamed" data-cohort="unnamed_deferred">
+            24 sans nom
+          </button>
+        </div>
+
+        <div class="kpi-row" id="kpiRow">
+          <div class="kpi"><span class="kpi-val" id="kpiReviewed">0</span><span class="kpi-lbl">Analysés</span></div>
+          <div class="kpi kpi-approved"><span class="kpi-val" id="kpiApproved">0</span><span class="kpi-lbl">Approuvés</span></div>
+          <div class="kpi kpi-excluded"><span class="kpi-val" id="kpiExcluded">0</span><span class="kpi-lbl">Exclus</span></div>
+          <div class="kpi kpi-deferred"><span class="kpi-val" id="kpiDeferred">0</span><span class="kpi-lbl">Plus tard</span></div>
+          <div class="kpi kpi-pending"><span class="kpi-val" id="kpiPending">0</span><span class="kpi-lbl">Attente</span></div>
+        </div>
+      </div>
+
+      <div class="progress-wrap" aria-label="Progression globale">
+        <div class="progress-track">
+          <div class="progress-fill progress-approved" id="barApproved"></div>
+          <div class="progress-fill progress-excluded" id="barExcluded"></div>
+          <div class="progress-fill progress-deferred" id="barDeferred"></div>
+        </div>
+        <div class="progress-caption">
+          <span id="progressText">Chargement...</span>
+          <span class="shortcuts-hint">Raccourcis : <kbd>↑</kbd><kbd>↓</kbd> · <kbd>A</kbd> approuver · <kbd>E</kbd> exclure · <kbd>D</kbd> plus tard · <kbd>R</kbd> annuler</span>
+        </div>
+      </div>
+
+      <div class="batch-strip" id="batchStrip" aria-label="Navigation par lots de 10"></div>
+    </section>
+
+    <section class="panel completion-banner hidden" id="completionBanner">
+      <div class="completion-body">
+        <div>
+          <h2 id="completionTitle">Lot terminé !</h2>
+          <p id="completionSummary" class="muted"></p>
+        </div>
+        <button type="button" class="btn btn-primary btn-lg" id="nextBatchCta">Passer au lot suivant →</button>
+      </div>
+    </section>
+
+    <section class="toolbar">
+      <div class="toolbar-left">
+        <h2 id="batchHeading">Lot 1 / 8</h2>
+        <span class="badge badge-neutral" id="batchCountBadge">0 / 10</span>
+      </div>
+      <div class="toolbar-right">
+        <div class="filter-pills" id="filterPills">
+          <button type="button" class="pill active" data-filter="all">Tous</button>
+          <button type="button" class="pill" data-filter="pending">En attente</button>
+          <button type="button" class="pill" data-filter="approved">Approuvés</button>
+          <button type="button" class="pill" data-filter="excluded">Exclus</button>
+          <button type="button" class="pill" data-filter="deferred">Plus tard</button>
+        </div>
+        <div class="search-box">
+          <input type="search" id="searchInput" placeholder="Rechercher dans la cohorte..." autocomplete="off">
+          <button type="button" class="clear-search hidden" id="clearSearchBtn" aria-label="Effacer">×</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="contact-list" id="contactList" aria-live="polite"></section>
+
+    <footer class="batch-footer" id="batchFooter">
+      <button type="button" class="btn btn-ghost" id="prevBatchBtn">← Lot précédent</button>
+      <span class="muted" id="footerInfo"></span>
+      <button type="button" class="btn btn-primary" id="nextBatchBtn">Lot suivant →</button>
+    </footer>
+  </main>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

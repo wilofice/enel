@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ENEL — Étape 2 : Messages personnalisés</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <h1>ENEL · Campagne 2027</h1>
+        <span class="safety-pill">Hors WhatsApp · Aucun envoi actif</span>
+      </div>
+      <nav class="step-nav" aria-label="Étapes de préparation">
+        <a class="step-link" href="/">1. Sélection</a>
+        <a class="step-link active" href="/messages.html" id="step2NavLink">2. Consignes</a>
+        <a class="step-link" href="/validate.html" id="step3NavLink">3. Validation</a>
+        <a class="step-link" href="/replies.html">4. Réponses</a>
+      </nav>
+      <div class="topbar-actions" id="topbarActions">
+        <button type="button" class="btn btn-ghost btn-sm" id="refreshBtn">Actualiser</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="backupBtn">Sauvegarder</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container hidden" id="unlockView">
+    <section class="panel unlock-panel">
+      <h2>Accès mobile privé (Wi-Fi maison)</h2>
+      <p class="muted">Saisis le code d'accès local affiché sur le PC pour accéder à l'Étape 2.</p>
+      <form id="unlockForm" class="unlock-form">
+        <input type="text" id="unlockCodeInput" autocomplete="one-time-code" autocapitalize="characters" placeholder="Ex : XXXX-XXXX" required>
+        <button type="submit" class="btn btn-primary btn-lg">Déverrouiller cet appareil</button>
+      </form>
+      <p class="unlock-error hidden" id="unlockError"></p>
+    </section>
+  </main>
+
+  <main class="container hidden" id="appView">
+    <section class="panel overview-panel">
+      <div class="overview-top">
+        <div>
+          <h2 class="section-title">Étape 2 — Personnalisation & validation (contacts approuvés uniquement)</h2>
+          <p class="muted" id="workflowHint">Chargement...</p>
+        </div>
+        <div class="kpi-row">
+          <div class="kpi"><span class="kpi-val" id="kpiTotal">0</span><span class="kpi-lbl">Approuvés</span></div>
+          <div class="kpi kpi-pending"><span class="kpi-val" id="kpiNeedsBrief">0</span><span class="kpi-lbl">À briefer</span></div>
+          <div class="kpi kpi-brief"><span class="kpi-val" id="kpiBriefReady">0</span><span class="kpi-lbl">Briefs prêts</span></div>
+          <div class="kpi kpi-draft"><span class="kpi-val" id="kpiDraftReady">0</span><span class="kpi-lbl">À valider</span></div>
+          <div class="kpi kpi-approved"><span class="kpi-val" id="kpiApproved">0</span><span class="kpi-lbl">Validés</span></div>
+        </div>
+      </div>
+
+      <div class="progress-wrap">
+        <div class="progress-track">
+          <div class="progress-fill progress-approved" id="barValidated"></div>
+          <div class="progress-fill progress-draft" id="barDraft"></div>
+          <div class="progress-fill progress-brief" id="barBrief"></div>
+          <div class="progress-fill progress-deferred" id="barRevision"></div>
+        </div>
+        <div class="progress-caption">
+          <span id="progressCaption">Enregistrement immédiat dans SQLite à chaque contact modifié.</span>
+        </div>
+      </div>
+
+      <div class="batch-strip" id="pageStrip" aria-label="Navigation par lots de 10"></div>
+    </section>
+
+    <section class="panel info-banner" id="agentBanner">
+      <div class="completion-body">
+        <div>
+          <h2 id="agentBannerTitle">Renseigne tes consignes par contact</h2>
+          <p class="muted" id="agentBannerText">Chaque relation, ton et note est enregistré immédiatement dans SQLite. Quand tu es prêt (même après un premier lot), dis-moi sur Polia « rédige les messages » : je rédigerai les brouillons personnalisés ici pour que tu les valides un par un.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="toolbar">
+      <div class="toolbar-left">
+        <h2 id="listHeading">Contacts approuvés</h2>
+        <span class="badge badge-neutral" id="listCountBadge">0</span>
+      </div>
+      <div class="toolbar-right">
+        <div class="filter-pills" id="statusFilterPills">
+          <button type="button" class="pill active" data-status="all">Tous</button>
+          <button type="button" class="pill" data-status="needs_brief">À briefer</button>
+          <button type="button" class="pill" data-status="brief_ready">Briefs prêts</button>
+          <button type="button" class="pill" data-status="draft_ready">À valider</button>
+          <button type="button" class="pill" data-status="revision_requested">À retravailler</button>
+          <button type="button" class="pill" data-status="message_approved">Validés</button>
+        </div>
+        <div class="search-box">
+          <input type="search" id="searchInput" placeholder="Rechercher nom, numéro, consigne..." autocomplete="off">
+          <button type="button" class="clear-search hidden" id="clearSearchBtn" aria-label="Effacer">×</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="contact-list" id="contactList" aria-live="polite"></section>
+
+    <footer class="batch-footer" id="pagerFooter">
+      <button type="button" class="btn btn-ghost" id="prevPageBtn">← Lot précédent</button>
+      <span class="muted" id="pagerInfo"></span>
+      <button type="button" class="btn btn-primary" id="nextPageBtn">Lot suivant →</button>
+    </footer>
+  </main>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/messages.js"></script>
+</body>
+</html>

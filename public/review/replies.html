@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ENEL — Étape 4 : Réponses & Vocaux</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <h1>ENEL · Campagne 2027</h1>
+        <span class="safety-pill">Écoute active · Aucune réponse auto</span>
+      </div>
+      <nav class="step-nav" aria-label="Étapes de préparation">
+        <a class="step-link" href="/">1. Sélection</a>
+        <a class="step-link" href="/messages.html">2. Consignes</a>
+        <a class="step-link" href="/validate.html">3. Validation</a>
+        <a class="step-link active" href="/replies.html" id="step4NavLink">4. Réponses</a>
+      </nav>
+      <div class="topbar-actions" id="topbarActions">
+        <button type="button" class="btn btn-ghost btn-sm" id="refreshBtn">Actualiser</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="backupBtn">Sauvegarder</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container hidden" id="unlockView">
+    <section class="panel unlock-panel">
+      <h2>Accès mobile privé (Wi-Fi maison)</h2>
+      <p class="muted">Saisis le code d'accès local affiché sur le PC pour consulter tes réponses et vocaux.</p>
+      <form id="unlockForm" class="unlock-form">
+        <input type="text" id="unlockCodeInput" autocomplete="one-time-code" autocapitalize="characters" placeholder="Ex : XXXX-XXXX" required>
+        <button type="submit" class="btn btn-primary btn-lg">Déverrouiller cet appareil</button>
+      </form>
+      <p class="unlock-error hidden" id="unlockError"></p>
+    </section>
+  </main>
+
+  <main class="container hidden" id="appView">
+    <section class="panel overview-panel">
+      <div class="overview-top">
+        <div>
+          <h2 class="section-title">Réponses reçues & vocaux (Whisper local à la demande)</h2>
+          <p class="muted" id="repliesSummary">Chargement...</p>
+        </div>
+        <div class="kpi-row">
+          <div class="kpi kpi-approved"><span class="kpi-val" id="kpiCampaign">0</span><span class="kpi-lbl">Vœux 2027</span></div>
+          <div class="kpi"><span class="kpi-val" id="kpiTotal">0</span><span class="kpi-lbl">Conversations</span></div>
+          <div class="kpi kpi-brief"><span class="kpi-val" id="kpiAudioLeft">0</span><span class="kpi-lbl">Vocaux à transcrire</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="toolbar">
+      <div class="toolbar-left">
+        <div class="filter-pills" id="filterPills">
+          <button type="button" class="pill active" data-filter="campaign">Réponses vœux</button>
+          <button type="button" class="pill" data-filter="audio">Avec vocaux</button>
+          <button type="button" class="pill" data-filter="all">Toutes</button>
+        </div>
+      </div>
+      <div class="toolbar-right">
+        <button type="button" class="btn btn-primary btn-sm hidden" id="transcribeAllBtn">Transcrire les vocaux récents</button>
+      </div>
+    </section>
+
+    <section class="contact-list" id="repliesList" aria-live="polite"></section>
+  </main>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/replies.js"></script>
+</body>
+</html>

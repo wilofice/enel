@@ -6,12 +6,11 @@ const setupDb = require('./setupDb');
 const initWhatsApp = require('./waClient');
 const { maybeFetchHistory } = require('./fetchHistory');
 const startDashboard = require('./dashboard');
-const audioJob = require('./audioJob');
-const vectorJob = require('./vectorJob');
 const { acquireLock } = require('./lock');
 const { refreshContacts, shouldRefresh } = require('./updateContacts');
 
-const AUTH_DIR = path.join(__dirname, '..', '.wwebjs_auth');
+const AUTH_DIR = path.resolve(__dirname, '..', '.wwebjs_auth');
+let dashboardServer = null;
 
 async function clearWhatsAppSession() {
   try {
@@ -25,30 +24,33 @@ async function clearWhatsAppSession() {
 async function start() {
   acquireLock();
   console.log('Configuration loaded:', {
-    asrEngine: config.asrEngine,
-    llmEngine: config.llmEngine,
-    historyLimit: config.historyLimit,
+    collectionMode: config.collectionMode,
     baseFolder: config.baseFolder,
-    databaseUrl: config.databaseUrl ? 'present' : 'missing'
+    dbDriver: config.dbDriver,
+    databaseConfigured: config.dbDriver === 'sqlite' ? true : Boolean(config.databaseUrl)
   });
+  if (config.collectionMode) dashboardServer = startDashboard(null);
   await db.waitForDb();
   await setupDb();
-  await clearWhatsAppSession();
+  if (process.env.ENEL_RESET_WHATSAPP_SESSION === 'true') {
+    await clearWhatsAppSession();
+  }
   const client = await initWhatsApp();
   if (!config.skipFetchHistory) {
     await maybeFetchHistory(client);
   }
   if (!config.skipVectorJob) {
-    await vectorJob.run();
+    await require('./vectorJob').run();
   }
   if (await shouldRefresh()) {
     await refreshContacts(client);
   }
-  //audioJob.startProcessing();
-  startDashboard(client);
-  console.log('WhatsApp AI Auto-Responder initialized');
+  if (!config.collectionMode) dashboardServer = startDashboard(client);
+  console.log('ENEL collection service initialized');
 }
 
 start().catch(err => {
-  console.error('Startup failed', err);
+  console.error('Startup failed:', err.message);
+  if (dashboardServer) dashboardServer.close(() => process.exit(1));
+  else process.exit(1);
 });
